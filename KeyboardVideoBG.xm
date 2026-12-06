@@ -1,21 +1,27 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import "GKVideoData.h"
+#import "GKPrefs.h"
 
 /*
  * KeyboardVideoBG - 全局键盘视频背景 - 怂皮花蛋
  * ============================================================
- * 从内嵌 base64 解码视频到 App 沙盒 tmp，在键盘面板底层循环播放。
- * 环境：iOS 16.2 / Dopamine rootless / ElleKit / 全局所有 UIKit App
+ * 全局所有弹键盘的 App 生效（filter 按键盘类匹配，零 bundle 维护）。
+ * 视频来源优先级：
+ *   1. 用户在设置面板从相册选的自定义视频（CFPreferences 全局域）
+ *   2. 内嵌默认视频（GKVideoData.h base64）
+ * 总开关：设置面板 Enabled，默认开。改动后 Darwin 通知实时刷新。
  *
  * 关键结论（实机验证）：
  *   1. 键盘面板 UIKBKeyplaneView 不在 App 的 windows/connectedScenes 里，
- *      从窗口遍历永远找不到 —— 必须用 hook 的 self（面板自身）。
- *   2. 微信沙盒看不到 /var/jb 下的文件 —— 视频必须内嵌进 dylib。
- *   3. state==2 表示按键按下（实测 793 次）。
+ *      必须用 hook 的 self（面板自身），从窗口遍历永远找不到。
+ *   2. App 沙盒看不到 /var/jb —— 视频存 CFPreferences 全局域（cfprefsd 跨沙盒），
+ *      实测 2MB 字符串跨进程读写成功，解码到各 App 沙盒 tmp 播放。
+ *   3. state==2 表示按键按下（实测 793 次），但挂视频用 didMoveToWindow 更早。
  */
 
 static NSString *const kVideoLog = @"[GKGlobalVideo]";
+static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 
 @interface UIKBKeyplaneView : UIView
 - (void)setState:(int)state forKey:(id)key;
@@ -29,9 +35,19 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
 @property (nonatomic, weak) UIKBKeyplaneView *attachedPlane;
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, copy) NSString *videoPath;
+@property (nonatomic, copy) NSString *currentVideoB64;   // 当前使用的视频源标识
 + (instancetype)shared;
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane;
+- (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
+- (void)detach;             // 总开关关闭：移除视频层
 @end
+
+static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
+                             CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[GKVideoBG shared] refreshFromPrefs];
+    });
+}
 
 @implementation GKVideoBG
 
@@ -45,40 +61,86 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
 - (instancetype)init {
     self = [super init];
     if (self) {
-        [self prepareVideoFile];
+        [self selectVideoSource];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(videoDidEnd:)
                                                      name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+        // 监听设置面板的改动通知（跨进程 Darwin 通知）
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+            NULL,
+            gkDarwinCallback,
+            (__bridge CFStringRef)kGKNotifyChanged,
+            NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately);
     }
     return self;
 }
 
-// 把内嵌 base64 解码到 App 沙盒 tmp（每个 App 各自一份，互不干扰）
-- (void)prepareVideoFile {
+// 选择视频源：自定义优先，否则内嵌；解码到沙盒 tmp
+- (void)selectVideoSource {
+    NSString *custom = GKPrefsReadVideoB64();
+    BOOL hasCustom = (custom.length > 1000);
+    NSString *source = hasCustom ? custom : kGKVideoB64;
+    NSString *tag = hasCustom ? [@"custom:" stringByAppendingString:(GKPrefsReadVideoName() ?: @"自定义")] : @"embedded";
+
+    if ([source isEqualToString:self.currentVideoB64]) return;  // 源没变
+    self.currentVideoB64 = source;
+
     NSString *tmp = NSTemporaryDirectory();
-    NSString *path = [tmp stringByAppendingPathComponent:@"gk_background_video.mp4"];
+    NSString *fname = hasCustom ? kGKCustomVideoFile : @"gk_background_video.mp4";
+    NSString *path = [tmp stringByAppendingPathComponent:fname];
     self.videoPath = path;
 
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSData *existing = [fm contentsAtPath:path];
-    if (existing && existing.length > 1000000) {
-        NSLog(@"%@ video already decoded at %@ (%lu bytes)", kVideoLog, path, (unsigned long)existing.length);
+    NSData *decoded = [[NSData alloc] initWithBase64EncodedString:source
+                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    NSLog(@"%@ source=%@ decoded=%lu bytes", kVideoLog, tag, (unsigned long)decoded.length);
+    if (!decoded || decoded.length < 100000) {
+        NSLog(@"%@ decode FAILED", kVideoLog);
         return;
     }
-
-    NSData *decoded = [[NSData alloc] initWithBase64EncodedString:kGKVideoB64
-                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
-    NSLog(@"%@ decoded video %lu bytes", kVideoLog, (unsigned long)decoded.length);
-    if (!decoded || decoded.length < 100000) { NSLog(@"%@ decode FAILED", kVideoLog); return; }
-
+    NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:path error:nil];
     NSError *err = nil;
     BOOL ok = [decoded writeToFile:path options:NSDataWritingAtomic error:&err];
-    NSLog(@"%@ write to tmp ok=%d err=%@", kVideoLog, ok, err);
+    NSLog(@"%@ write ok=%d err=%@", kVideoLog, ok, err);
+}
+
+// 设置改动后：重新选源并重建播放器
+- (void)refreshFromPrefs {
+    NSLog(@"%@ refreshFromPrefs", kVideoLog);
+    if (!GKPrefsReadEnabled()) {
+        [self detach];
+        return;
+    }
+    NSString *oldSource = self.currentVideoB64;
+    [self selectVideoSource];
+    BOOL sourceChanged = ![oldSource isEqualToString:self.currentVideoB64];
+    if (sourceChanged && self.attachedPlane) {
+        UIKBKeyplaneView *plane = self.attachedPlane;
+        [self detach];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self setupOnPlane:plane];
+        });
+    }
+}
+
+// 总开关关闭：暂停并移除视频层
+- (void)detach {
+    [self.player pause];
+    [self.playerLayer removeFromSuperlayer];
+    self.playerLayer = nil;
+    self.player = nil;
+    NSLog(@"%@ DETACHED (disabled)", kVideoLog);
 }
 
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane {
     if (!plane) return;
+    // 总开关
+    if (!GKPrefsReadEnabled()) {
+        [self detach];
+        return;
+    }
 
     if (self.playerLayer && self.playerLayer.superlayer == plane.layer &&
         self.player && self.player.rate > 0) {
@@ -87,8 +149,8 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
     if (self.loading) return;
     if (plane.bounds.size.width < 100 || plane.bounds.size.height < 80) return;
     if (!self.videoPath || ![[NSFileManager defaultManager] fileExistsAtPath:self.videoPath]) {
-        NSLog(@"%@ video file missing, retry decode", kVideoLog);
-        [self prepareVideoFile];
+        NSLog(@"%@ video missing, reselect", kVideoLog);
+        [self selectVideoSource];
         return;
     }
 
@@ -107,7 +169,6 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
     layer.masksToBounds = YES;
     layer.zPosition = -1000;
 
-    // 清掉旧的
     [self.playerLayer removeFromSuperlayer];
     if (self.player) {
         [self.player pause];
@@ -133,10 +194,11 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
 
 - (void)videoDidEnd:(NSNotification *)n {
     if (!self.player) return;
+    __weak typeof(self) weakSelf = self;
     [self.player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero
           completionHandler:^(BOOL finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.player play];
+            [weakSelf.player play];
             NSLog(@"%@ loop restarted", kVideoLog);
         });
     }];
@@ -177,5 +239,6 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (embedded video, global keyboard background)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background, prefs-aware)", kVideoLog);
+    [GKVideoBG shared];  // 提前初始化，注册通知监听
 }
