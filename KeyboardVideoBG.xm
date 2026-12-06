@@ -8,54 +8,31 @@
  * 从手机相册读取视频，在键盘面板(UIKBKeyplaneView)底层循环播放。
  * 环境：iOS 16.2 / Dopamine rootless / ElleKit / 微信 com.tencent.xin
  *
- * 视频选择：默认取相册里最新的视频；
+ * 关键：iOS 16 键盘面板不在 App 的 windows/connectedScenes 里，
+ *   从窗口遍历【永远找不到】。真正入口是 hook 面板自身方法，
+ *   用 self 即为面板（与 KeyboardAnimation.xm 同一验证结论）。
+ *
+ * 视频选择：取相册里最新的视频；
  *   可在 /var/jb/Library/Preferences/com.songpihuadan.globalkb.plist
- *   里设 VideoIndex (NSNumber) 指定第几个视频（0=最新）。
+ *   里设 VideoIndex (NSNumber) 指定第几个（0=最新）。
  */
 
 static NSString *const kVideoLog = @"[GKVideoBG]";
 
-#pragma mark - 工具：递归找键盘面板
-
-static UIView *GKFindKeyplane(UIView *v) {
-    if (!v) return nil;
-    if ([v isKindOfClass:NSClassFromString(@"UIKBKeyplaneView")]) return v;
-    for (UIView *sub in v.subviews) {
-        UIView *f = GKFindKeyplane(sub);
-        if (f) return f;
-    }
-    return nil;
-}
-
-static UIWindow *GKKeyWindow(void) {
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]] &&
-                scene.activationState == UISceneActivationStateForegroundActive) {
-                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                    if (w.isKeyWindow) return w;
-                }
-            }
-        }
-        return nil;
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        return [UIApplication sharedApplication].keyWindow;
-#pragma clang diagnostic pop
-    }
-}
+@interface UIKBKeyplaneView : UIView
+- (void)setState:(int)state forKey:(id)key;
+@end
 
 #pragma mark - 视频背景管理器
 
 @interface GKVideoBG : NSObject
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
-@property (nonatomic, weak) UIView *attachedPlane;
+@property (nonatomic, weak) UIKBKeyplaneView *attachedPlane;
 @property (nonatomic, assign) BOOL loading;
 + (instancetype)shared;
-- (void)setupOnKeyboard;
-- (void)teardown;
+- (void)setupOnPlane:(UIKBKeyplaneView *)plane;
+- (void)teardownFromPlane:(UIKBKeyplaneView *)plane;
 @end
 
 @implementation GKVideoBG
@@ -71,15 +48,6 @@ static UIWindow *GKKeyWindow(void) {
     self = [super init];
     if (self) {
         [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(keyboardWillShow:)
-                                                     name:UIKeyboardWillShowNotification object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(keyboardDidShow:)
-                                                     name:UIKeyboardDidShowNotification object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(keyboardWillHide:)
-                                                     name:UIKeyboardWillHideNotification object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(videoDidEnd:)
                                                      name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
     }
@@ -93,37 +61,18 @@ static UIWindow *GKKeyWindow(void) {
     return v ? [v integerValue] : 0;
 }
 
-- (void)keyboardWillShow:(NSNotification *)n {
-    // 延迟到键盘视图层级建好
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [self setupOnKeyboard];
-    });
-}
-
-- (void)keyboardDidShow:(NSNotification *)n {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [self setupOnKeyboard];
-    });
-}
-
-- (void)keyboardWillHide:(NSNotification *)n {
-    [self teardown];
-}
-
-- (void)setupOnKeyboard {
-    UIWindow *win = GKKeyWindow();
-    if (!win) { NSLog(@"%@ no key window", kVideoLog); return; }
-    UIView *plane = GKFindKeyplane(win);
-    if (!plane) { NSLog(@"%@ no keyplane yet", kVideoLog); return; }
+- (void)setupOnPlane:(UIKBKeyplaneView *)plane {
+    if (!plane) return;
 
     // 已挂在这个面板上且 layer 还在，直接返回
     if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
-        NSLog(@"%@ already attached to plane %@", kVideoLog, NSStringFromCGRect(plane.frame));
         return;
     }
     if (self.loading) return;
+
+    // 面板尺寸还没定型则跳过（等下次 setState 或 layout）
+    if (plane.bounds.size.width < 100 || plane.bounds.size.height < 80) return;
+
     self.loading = YES;
     NSLog(@"%@ found plane %@, loading video...", kVideoLog, NSStringFromCGRect(plane.frame));
 
@@ -177,6 +126,7 @@ static UIWindow *GKKeyWindow(void) {
             layer.frame = plane.bounds;
             layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
             layer.masksToBounds = YES;
+            layer.zPosition = -1000;   // 压到所有按键之下
 
             // 插到键盘面板最底层（按键在视频之上）
             plane.backgroundColor = [UIColor clearColor];
@@ -186,14 +136,13 @@ static UIWindow *GKKeyWindow(void) {
             self.playerLayer = layer;
             self.attachedPlane = plane;
 
-            // 循环通知
             [[NSNotificationCenter defaultCenter] addObserver:self
                                                      selector:@selector(videoDidEnd:)
                                                          name:AVPlayerItemDidPlayToEndTimeNotification
                                                        object:item];
 
             [player play];
-            NSLog(@"%@ VIDEO_ATTACHED plane=%@ layer=%@", kVideoLog,
+            NSLog(@"%@ VIDEO_ATTACHED plane=%@ layer=%@ playing=YES", kVideoLog,
                   NSStringFromCGRect(plane.frame), NSStringFromCGRect(layer.frame));
         });
     }];
@@ -210,7 +159,9 @@ static UIWindow *GKKeyWindow(void) {
     }];
 }
 
-- (void)teardown {
+- (void)teardownFromPlane:(UIKBKeyplaneView *)plane {
+    // 只在面板消失时清理，避免误删正在播放的
+    if (self.attachedPlane && self.attachedPlane != plane) return;
     if (self.playerLayer) {
         [self.playerLayer removeFromSuperlayer];
         self.playerLayer = nil;
@@ -225,29 +176,29 @@ static UIWindow *GKKeyWindow(void) {
 
 @end
 
-#pragma mark - Hook 键盘面板（兜底触发）
-
-@interface UIKBKeyplaneView : UIView
-@end
+#pragma mark - Hook 键盘面板（self 即面板，实测唯一可行入口）
 
 %hook UIKBKeyplaneView
 
+- (void)setState:(int)state forKey:(id)key {
+    %orig;
+    // state=2 是按键按下（实测 793 次），此时面板已完全成型
+    if (state == 2) {
+        [[GKVideoBG shared] setupOnPlane:self];
+    }
+}
+
 - (void)layoutSubviews {
     %orig;
-    // 面板布局完成时尝试挂载视频（setupOnKeyboard 内部有去重）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+    // 布局完成后再试一次（尺寸此时定型），内部去重
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [[GKVideoBG shared] setupOnKeyboard];
+        [[GKVideoBG shared] setupOnPlane:self];
     });
 }
 
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (album video as keyboard background)", kVideoLog);
-    // 启动后预加载一次（若键盘已显示）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [[GKVideoBG shared] setupOnKeyboard];
-    });
+    NSLog(@"%@ loaded (album video as keyboard background, entry=UIKBKeyplaneView self)", kVideoLog);
 }
