@@ -1,8 +1,8 @@
 Package: com.songpihuadan.globalkb
 Name: GlobalKeyboard
-Version: 0.0.1
+Version: 0.0.2
 Architecture: iphoneos-arm64
-Description: 全局键盘输入增强插件 - Hook UIKeyboardImpl，监听/改写所有 App 的键盘输入，支持中文拼音。
+Description: 全局键盘视频背景 - 所有第三方 App 键盘播放视频背景，设置面板可从相册自定义视频、总开关控制。
 Maintainer: 怂皮花蛋
 Author: 怂皮花蛋
 Section: Tweaks
