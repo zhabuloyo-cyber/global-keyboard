@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>全局键盘视频背景 · 怂皮花蛋</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.songpihuadan.globalkb</string>
+			<key>key</key>
+			<string>Enabled</string>
+			<key>label</key>
+			<string>启用视频背景</string>
+			<key>subtitle</key>
+			<string>关闭后键盘背景恢复系统默认</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>自定义视频</string>
+			<key>footerText</key>
+			<string>从相册选一个视频作为键盘背景。选好后所有 App 的键盘立即生效，无需重启 App。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>从相册选择视频</string>
+			<key>action</key>
+			<string>chooseVideo:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>恢复内置默认视频</string>
+			<key>action</key>
+			<string>resetVideo:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>注：系统自带 App（如 Safari、日历）因苹果签名限制无法注入，第三方 App 全部生效。</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>全局键盘</string>
+</dict>
+</plist>
