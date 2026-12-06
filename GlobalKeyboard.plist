@@ -1,5 +1,10 @@
 {
 	Filter = {
+		# Classes 过滤：任何含 UIApplication 的进程（所有 UIKit App）都注入 —— 真正的全局
+		Classes = (
+			"UIApplication",
+		);
+		# 同时列出已知 bundle 作为双保险
 		Bundles = (
 			"com.tencent.xin",
 			"com.apple.mobilephone",
@@ -7,11 +12,7 @@
 			"com.apple.mobilenotes",
 			"com.apple.mobilesafari",
 			"com.apple.Preferences",
-			"com.apple.springboard",
 			"com.tencent.mqq",
-			"com.tencent.qqmail",
-			"com.ss.iphone.article.News",
-			"com.xingin.xhs",
 			"com.taobao.taobao4iphone",
 			"com.alipay.iphoneclient",
 		);
