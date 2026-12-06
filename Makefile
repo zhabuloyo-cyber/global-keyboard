@@ -3,8 +3,7 @@
 THEOS_PACKAGE_SCHEME = rootless
 
 # 编译目标：iOS arm64，最低 iOS 12.0
-# 用 14.5 SDK：theos/sdks 里最新带 Preferences.framework 的 SDK（设置面板需要）
-TARGET := iphone:clang:14.5:12.0
+TARGET := iphone:clang:latest:12.0
 TARGET_VERSION := 0.0.2
 
 ARCHS := arm64
@@ -23,7 +22,8 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 BUNDLE_NAME = GlobalKeyboardPrefs
 GlobalKeyboardPrefs_FILES = GKPrefsRootListController.xm
 GlobalKeyboardPrefs_CFLAGS = -fobjc-arc
-GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation Preferences
+# PSListController/PSSpecifier 是运行时类，头文件编译即可，无需链接 Preferences.framework
+GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation
 
 include $(THEOS_MAKE_PATH)/bundle.mk
 
