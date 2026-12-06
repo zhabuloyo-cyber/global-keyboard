@@ -30,7 +30,7 @@ static BOOL KBShouldAnimate(void) {
 }
 
 #pragma mark - 取按键坐标（多重兜底）
-static CGRect KBKeyFrameInPlane(UIView *plane, id key) {
+static CGRect KBKeyFrameInPlane(UIKBKeyplaneView *plane, id key) {
     // 1) 官方私有 viewForKey:
     UIView *kv = nil;
     if ([plane respondsToSelector:@selector(viewForKey:)]) {
