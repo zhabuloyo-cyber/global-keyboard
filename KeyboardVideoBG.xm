@@ -148,19 +148,30 @@ static NSString *const kVideoLog = @"[GKGlobalVideo]";
 
 %hook UIKBKeyplaneView
 
+// 键盘视图进入 window —— 最早能拿到有效 bounds 的时机，立即挂视频
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [[GKVideoBG shared] setupOnPlane:self];
+    }
+}
+
+// 布局完成兜底：bounds 从 0 变成真实尺寸后必定触发
+- (void)layoutSubviews {
+    %orig;
+    [[GKVideoBG shared] setupOnPlane:self];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [[GKVideoBG shared] setupOnPlane:self];
+    });
+}
+
+// 按键兜底（保留，实测 state==2 为按下）
 - (void)setState:(int)state forKey:(id)key {
     %orig;
     if (state == 2) {
         [[GKVideoBG shared] setupOnPlane:self];
     }
-}
-
-- (void)layoutSubviews {
-    %orig;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [[GKVideoBG shared] setupOnPlane:self];
-    });
 }
 
 %end
