@@ -17,25 +17,28 @@ static NSString * const kGKKeyVideoName= @"CustomVideoName";// 显示名
 static NSString * const kGKNotifyChanged = @"com.songpihuadan.globalkb.prefschanged";
 
 static inline BOOL GKPrefsReadEnabled(void) {
-    CFBooleanRef v = CFPreferencesCopyAppValue(
+    CFPropertyListRef raw = CFPreferencesCopyAppValue(
         (__bridge CFStringRef)kGKKeyEnabled, (__bridge CFStringRef)kGKPrefsDomain);
-    if (!v) return YES;  // 默认开启
-    BOOL on = CFBooleanGetValue(v);
-    CFRelease(v);
+    if (!raw) return YES;  // 默认开启
+    CFBooleanRef v = (CFBooleanRef)raw;
+    BOOL on = (CFGetTypeID(v) == CFBooleanGetTypeID()) ? CFBooleanGetValue(v) : YES;
+    CFRelease(raw);
     return on;
 }
 
 static inline NSString * GKPrefsReadVideoB64(void) {
-    CFStringRef v = CFPreferencesCopyAppValue(
+    CFPropertyListRef raw = CFPreferencesCopyAppValue(
         (__bridge CFStringRef)kGKKeyVideoB64, (__bridge CFStringRef)kGKPrefsDomain);
-    if (!v) return nil;
-    NSString *s = (__bridge_transfer NSString *)v;
+    if (!raw) return nil;
+    if (CFGetTypeID(raw) != CFStringGetTypeID()) { CFRelease(raw); return nil; }
+    NSString *s = (__bridge_transfer NSString *)raw;
     return s.length > 0 ? s : nil;
 }
 
 static inline NSString * GKPrefsReadVideoName(void) {
-    CFStringRef v = CFPreferencesCopyAppValue(
+    CFPropertyListRef raw = CFPreferencesCopyAppValue(
         (__bridge CFStringRef)kGKKeyVideoName, (__bridge CFStringRef)kGKPrefsDomain);
-    if (!v) return nil;
-    return (__bridge_transfer NSString *)v;
+    if (!raw) return nil;
+    if (CFGetTypeID(raw) != CFStringGetTypeID()) { CFRelease(raw); return nil; }
+    return (__bridge_transfer NSString *)raw;
 }
