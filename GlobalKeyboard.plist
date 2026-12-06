@@ -1,7 +1,19 @@
 {
 	Filter = {
 		Bundles = (
-			"*",
+			"com.tencent.xin",
+			"com.apple.mobilephone",
+			"com.apple.MobileSMS",
+			"com.apple.mobilenotes",
+			"com.apple.mobilesafari",
+			"com.apple.Preferences",
+			"com.apple.springboard",
+			"com.tencent.mqq",
+			"com.tencent.qqmail",
+			"com.ss.iphone.article.News",
+			"com.xingin.xhs",
+			"com.taobao.taobao4iphone",
+			"com.alipay.iphoneclient",
 		);
 	};
 }
