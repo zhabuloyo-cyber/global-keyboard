@@ -34,11 +34,13 @@ jobs:
           LATEST=$(ls -d "$SDKS"/iPhoneOS*.sdk | sort -V | tail -1)
           echo "Latest SDK: $LATEST"
           SRC="$SDKS/iPhoneOS14.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
-          DST="$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
           echo "SRC exists: $(test -f "$SRC/Preferences.tbd" && echo yes || echo no)"
-          rm -rf "$DST"
-          cp -R "$SRC" "$DST"
-          echo "DST tbd: $(test -f "$DST/Preferences.tbd" && echo yes || echo no)"
+          # Theos -framework 搜索 System/Library/Frameworks，两处都放确保命中
+          rm -rf "$LATEST/System/Library/Frameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/Frameworks/Preferences.framework"
+          rm -rf "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          echo "FW tbd: $(test -f "$LATEST/System/Library/Frameworks/Preferences.framework/Preferences.tbd" && echo yes || echo no)"
 
       - name: Build rootless deb
         run: |
