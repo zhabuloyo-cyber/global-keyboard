@@ -27,6 +27,19 @@ jobs:
           shook: false
           libsandy: false
 
+      - name: Add Preferences.framework to latest SDK
+        run: |
+          # latest SDK (15.6) 缺 Preferences.framework，从 14.5 SDK 复制过来
+          SDKS="$GITHUB_WORKSPACE/theos/sdks"
+          LATEST=$(ls -d "$SDKS"/iPhoneOS*.sdk | sort -V | tail -1)
+          echo "Latest SDK: $LATEST"
+          if [ ! -d "$LATEST/System/Library/PrivateFrameworks/Preferences.framework" ]; then
+            mkdir -p "$LATEST/System/Library/PrivateFrameworks"
+            cp -R "$SDKS/iPhoneOS14.5.sdk/System/Library/PrivateFrameworks/Preferences.framework" \
+                  "$LATEST/System/Library/PrivateFrameworks/"
+            echo "Preferences.framework copied"
+          fi
+
       - name: Build rootless deb
         run: |
           make clean
