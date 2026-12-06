@@ -25,6 +25,8 @@ GlobalKeyboardPrefs_CFLAGS = -fobjc-arc
 GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation Preferences
 # 显式给 ld 加 SDK 私有框架搜索路径
 GlobalKeyboardPrefs_LDFLAGS += -F$(THEOS_SDK)/System/Library/Frameworks -F$(THEOS_SDK)/System/Library/PrivateFrameworks
+# 安装到 PreferenceLoader 期望的路径
+GlobalKeyboardPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/bundle.mk
 
