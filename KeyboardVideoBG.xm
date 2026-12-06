@@ -129,7 +129,11 @@ static UIWindow *GKKeyWindow(void) {
 
     PHAuthorizationStatus auth = [PHPhotoLibrary authorizationStatus];
     NSLog(@"%@ photo auth=%ld", kVideoLog, (long)auth);
-    if (auth != PHAuthorizationStatusAuthorized && auth != PHAuthorizationStatusLimited) {
+    BOOL authorized = (auth == PHAuthorizationStatusAuthorized);
+    if (@available(iOS 14.0, *)) {
+        if (auth == PHAuthorizationStatusLimited) authorized = YES;
+    }
+    if (!authorized) {
         NSLog(@"%@ photo library not authorized, skip", kVideoLog);
         self.loading = NO;
         return;
@@ -167,7 +171,7 @@ static UIWindow *GKKeyWindow(void) {
 
             AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
             player.volume = 0.0;  // 静音
-            if (@available(iOS 16.0, *)) player.requiresExternalPlayback = NO;
+            player.allowsExternalPlayback = NO;
 
             AVPlayerLayer *layer = [AVPlayerLayer playerLayerWithPlayer:player];
             layer.frame = plane.bounds;
