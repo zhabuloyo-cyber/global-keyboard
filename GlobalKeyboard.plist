@@ -1,20 +1,18 @@
 {
-	Filter = {
-		# Classes 过滤：任何含 UIApplication 的进程（所有 UIKit App）都注入 —— 真正的全局
-		Classes = (
-			"UIApplication",
-		);
-		# 同时列出已知 bundle 作为双保险
-		Bundles = (
-			"com.tencent.xin",
-			"com.apple.mobilephone",
-			"com.apple.MobileSMS",
-			"com.apple.mobilenotes",
-			"com.apple.mobilesafari",
-			"com.apple.Preferences",
-			"com.tencent.mqq",
-			"com.taobao.taobao4iphone",
-			"com.alipay.iphoneclient",
-		);
-	};
+  "Filter": {
+    "Classes": [
+      "UIApplication"
+    ],
+    "Bundles": [
+      "com.tencent.xin",
+      "com.apple.mobilephone",
+      "com.apple.MobileSMS",
+      "com.apple.mobilenotes",
+      "com.apple.mobilesafari",
+      "com.apple.Preferences",
+      "com.tencent.mqq",
+      "com.taobao.taobao4iphone",
+      "com.alipay.iphoneclient"
+    ]
+  }
 }
