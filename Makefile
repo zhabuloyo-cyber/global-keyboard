@@ -2,7 +2,8 @@
 # 目标环境：Dopamine rootless / ElleKit / iOS 16.2
 THEOS_PACKAGE_SCHEME = rootless
 
-TARGET := com.songpihuadan.globalkb
+# 编译目标：iOS arm64，最低 iOS 12.0
+TARGET := iphone:clang:latest:12.0
 TARGET_VERSION := 0.0.1
 
 ARCHS := arm64
