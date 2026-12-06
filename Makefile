@@ -11,9 +11,9 @@ ARCHS := arm64
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = GlobalKeyboard
-GlobalKeyboard_FILES = Tweak.xm KeyboardAnimation.xm KeyboardVideoBG.xm
+GlobalKeyboard_FILES = Tweak.xm KeyboardVideoBG.xm
 GlobalKeyboard_CFLAGS = -fobjc-arc
-GlobalKeyboard_FRAMEWORKS = UIKit AVFoundation Photos QuartzCore
+GlobalKeyboard_FRAMEWORKS = UIKit AVFoundation QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
