@@ -11,7 +11,7 @@ ARCHS := arm64
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = GlobalKeyboard
-GlobalKeyboard_FILES = Tweak.xm
+GlobalKeyboard_FILES = Tweak.xm KeyboardAnimation.xm
 GlobalKeyboard_CFLAGS = -fobjc-arc
 
 include $(THEOS_MAKE_PATH)/tweak.mk
