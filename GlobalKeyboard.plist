@@ -1,18 +1,10 @@
 {
   "Filter": {
     "Classes": [
+      "UIKBKeyplaneView",
+      "UIKeyboard",
+      "UIKBKeyView",
       "UIApplication"
-    ],
-    "Bundles": [
-      "com.tencent.xin",
-      "com.apple.mobilephone",
-      "com.apple.MobileSMS",
-      "com.apple.mobilenotes",
-      "com.apple.mobilesafari",
-      "com.apple.Preferences",
-      "com.tencent.mqq",
-      "com.taobao.taobao4iphone",
-      "com.alipay.iphoneclient"
     ]
   }
 }
