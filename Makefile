@@ -22,8 +22,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 BUNDLE_NAME = GlobalKeyboardPrefs
 GlobalKeyboardPrefs_FILES = GKPrefsRootListController.xm
 GlobalKeyboardPrefs_CFLAGS = -fobjc-arc
-# PSListController/PSSpecifier 是运行时类，头文件编译即可，无需链接 Preferences.framework
-GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation
+GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation Preferences
 
 include $(THEOS_MAKE_PATH)/bundle.mk
 
