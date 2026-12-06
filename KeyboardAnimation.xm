@@ -162,13 +162,14 @@ static void KBStartEmojiRain(UIView *keyView) {
 
 #pragma mark - Hook 入口（实机确认的方法）
 
+// 实机验证：iOS 16.2 上 touchesEnded 不触发，touchesBegan 每次按键触发
 @interface UIKBKeyView : UIView
-- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event;
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event;
 @end
 
 %hook UIKBKeyView
 
-- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     %orig;
     NSLog(@"%@ key frame=%@", kAnimPrefix, NSStringFromCGRect(self.frame));
 
