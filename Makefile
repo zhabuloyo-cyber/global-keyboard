@@ -22,8 +22,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 BUNDLE_NAME = GlobalKeyboardPrefs
 GlobalKeyboardPrefs_FILES = GKPrefsRootListController.xm
 GlobalKeyboardPrefs_CFLAGS = -fobjc-arc
-GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation
-GlobalKeyboardPrefs_PRIVATE_FRAMEWORKS = Preferences
+GlobalKeyboardPrefs_FRAMEWORKS = UIKit Photos PhotosUI AVFoundation Preferences
 
 include $(THEOS_MAKE_PATH)/bundle.mk
 
