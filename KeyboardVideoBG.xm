@@ -83,8 +83,11 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     NSString *source = hasCustom ? custom : kGKVideoB64;
     NSString *tag = hasCustom ? [@"custom:" stringByAppendingString:(GKPrefsReadVideoName() ?: @"自定义")] : @"embedded";
 
-    if ([source isEqualToString:self.currentVideoB64]) return;  // 源没变
-    self.currentVideoB64 = source;
+    // 用「是否自定义 + base64 前 200 字符 + 长度」做指纹，避免每次都对比 2MB 全串
+    NSString *fingerprint = [NSString stringWithFormat:@"%d|%lu|%@", hasCustom,
+        (unsigned long)source.length, [source substringToIndex:MIN(200, source.length)]];
+    if ([fingerprint isEqualToString:self.currentVideoB64]) return;  // 源没变
+    self.currentVideoB64 = fingerprint;
 
     NSString *tmp = NSTemporaryDirectory();
     NSString *fname = hasCustom ? kGKCustomVideoFile : @"gk_background_video.mp4";
@@ -110,11 +113,13 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     NSLog(@"%@ refreshFromPrefs", kVideoLog);
     if (!GKPrefsReadEnabled()) {
         [self detach];
+        self.currentVideoB64 = nil;  // 下次开启时强制重选
         return;
     }
     NSString *oldSource = self.currentVideoB64;
     [self selectVideoSource];
     BOOL sourceChanged = ![oldSource isEqualToString:self.currentVideoB64];
+    NSLog(@"%@ sourceChanged=%d old=%@ new=%@", kVideoLog, sourceChanged, oldSource, self.currentVideoB64);
     if (sourceChanged && self.attachedPlane) {
         UIKBKeyplaneView *plane = self.attachedPlane;
         [self detach];
