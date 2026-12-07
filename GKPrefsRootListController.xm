@@ -37,9 +37,11 @@
         (__bridge CFStringRef)kGKNotifyChanged, NULL, NULL, true);
 }
 
-// 当前总开关状态（从 Root.plist 的 Enabled 读，默认开）
+// 当前总开关状态（从 specifier 读，默认开）
 - (BOOL)currentEnabled {
-    id v = [self valueForSpecifierKey:@"Enabled"];
+    PSSpecifier *spec = [self specifierForID:@"Enabled"];
+    if (!spec) return YES;
+    id v = [self valueForSpecifier:spec];
     return v ? [v boolValue] : YES;
 }
 
