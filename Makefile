@@ -6,7 +6,9 @@ THEOS_PACKAGE_SCHEME = rootless
 TARGET := iphone:clang:latest:12.0
 TARGET_VERSION := 0.0.2
 
-ARCHS := arm64
+# 设备是 arm64e：设置 App 以 arm64e 加载 bundle，第三方 App 注入需 arm64，
+# 所以编译成 fat binary 同时带两种架构，避免 dlopen 报 incompatible architecture。
+ARCHS := arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
