@@ -3,23 +3,16 @@
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
 #import <AVFoundation/AVFoundation.h>
-#import <CoreFoundation/CoreFoundation.h>
+#import "GKPrefs.h"
 
 /*
  * 全局键盘视频背景 - 设置面板
  * 作者: 怂皮花蛋
- * 运行在设置 App 进程；通过 CFPreferences 把配置写入全局域，
+ * 运行在设置 App；选视频后写入 generalPasteboard（唯一实测跨 App 通道），
  * 再发 Darwin 通知让所有 App 里的 tweak 立即刷新。
  */
 
-static NSString * const kDomain   = @"com.songpihuadan.globalkb";
-static NSString * const kNotify   = @"com.songpihuadan.globalkb.prefschanged";
-static NSString * const kKeyB64   = @"CustomVideoB64";
-static NSString * const kKeyName  = @"CustomVideoName";
-
 @interface GKPrefsRootListController : PSListController <PHPickerViewControllerDelegate>
-@property (nonatomic, strong) NSString *pendingB64;
-@property (nonatomic, strong) NSString *pendingName;
 @end
 
 @implementation GKPrefsRootListController
@@ -31,7 +24,6 @@ static NSString * const kKeyName  = @"CustomVideoName";
     return _specifiers;
 }
 
-// 弹提示（UIAlertController）
 - (void)showTitle:(NSString *)title msg:(NSString *)msg {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
         message:msg preferredStyle:UIAlertControllerStyleAlert];
@@ -39,14 +31,19 @@ static NSString * const kKeyName  = @"CustomVideoName";
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-// 发送 Darwin 通知 + 同步偏好，让 tweak 立即刷新
+// 发 Darwin 通知让 tweak 立即刷新
 - (void)notifyTweaks {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge CFStringRef)kNotify, NULL, NULL, true);
+        (__bridge CFStringRef)kGKNotifyChanged, NULL, NULL, true);
 }
 
-// 从相册选视频按钮
+// 当前总开关状态（从 Root.plist 的 Enabled 读，默认开）
+- (BOOL)currentEnabled {
+    id v = [self valueForSpecifierKey:@"Enabled"];
+    return v ? [v boolValue] : YES;
+}
+
+// 从相册选视频
 - (void)chooseVideo:(id)sender {
     if (@available(iOS 14.0, *)) {
         PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
@@ -60,7 +57,6 @@ static NSString * const kKeyName  = @"CustomVideoName";
     }
 }
 
-// 代理方法签名用 id 擦除 PHPickerResult 类型，避开编译期可用性检查
 - (void)picker:(id)picker didFinishPicking:(NSArray *)results API_AVAILABLE(ios(14.0)) {
     [picker dismissViewControllerAnimated:YES completion:nil];
     if (results.count == 0) return;
@@ -94,12 +90,9 @@ static NSString * const kKeyName  = @"CustomVideoName";
                 preferredStyle:UIAlertControllerStyleAlert];
             [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
             [ac addAction:[UIAlertAction actionWithTitle:@"设为背景" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                CFPreferencesSetAppValue((__bridge CFStringRef)kKeyB64, (__bridge CFStringRef)b64,
-                                         (__bridge CFStringRef)kDomain);
-                CFPreferencesSetAppValue((__bridge CFStringRef)kKeyName, (__bridge CFStringRef)name,
-                                         (__bridge CFStringRef)kDomain);
+                GKPrefsWriteConfig([weakSelf currentEnabled], b64, name);
                 [weakSelf notifyTweaks];
-                [weakSelf reloadSpecifiers];
+                [weakSelf showTitle:@"已设置" msg:@"键盘背景已换成你选的视频，请重新弹一次键盘"];
             }]];
             [weakSelf presentViewController:ac animated:YES completion:nil];
         });
@@ -108,16 +101,20 @@ static NSString * const kKeyName  = @"CustomVideoName";
 
 // 恢复默认（清除自定义视频）
 - (void)resetVideo:(id)sender {
-    CFPreferencesSetAppValue((__bridge CFStringRef)kKeyB64, NULL, (__bridge CFStringRef)kDomain);
-    CFPreferencesSetAppValue((__bridge CFStringRef)kKeyName, NULL, (__bridge CFStringRef)kDomain);
+    GKPrefsWriteConfig([self currentEnabled], nil, nil);
     [self notifyTweaks];
     [self showTitle:@"已恢复默认" msg:@"键盘背景已换回内置视频"];
 }
 
-// 总开关变化时也通知
+// 总开关变化时也写配置 + 通知
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
-    [self notifyTweaks];
+    NSString *key = [specifier propertyForKey:@"key"];
+    if ([key isEqualToString:@"Enabled"]) {
+        NSDictionary *cfg = GKPrefsReadConfig();
+        GKPrefsWriteConfig([value boolValue], cfg[@"VideoB64"], cfg[@"VideoName"]);
+        [self notifyTweaks];
+    }
 }
 
 @end
