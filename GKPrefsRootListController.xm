@@ -37,12 +37,9 @@
         (__bridge CFStringRef)kGKNotifyChanged, NULL, NULL, true);
 }
 
-// 当前总开关状态（从 specifier 读，默认开）
+// 当前总开关状态（从我们的配置读，默认开）
 - (BOOL)currentEnabled {
-    PSSpecifier *spec = [self specifierForID:@"Enabled"];
-    if (!spec) return YES;
-    id v = [self valueForSpecifier:spec];
-    return v ? [v boolValue] : YES;
+    return GKPrefsReadEnabled();
 }
 
 // 从相册选视频
