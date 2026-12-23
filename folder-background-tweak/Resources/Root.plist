@@ -116,6 +116,26 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>文件夹音效</string>
+			<key>footerText</key>
+			<string>开启后，打开文件夹时播放音效；关闭文件夹时立即静音。音效文件位于 /var/mobile/Library/FolderBackground/open.wav，可用 SoundPath 自定义。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.songpihuadan.folderbg.prefs</string>
+			<key>key</key>
+			<string>SoundEnabled</string>
+			<key>label</key>
+			<string>打开文件夹音效</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>维护</string>
 		</dict>
 		<dict>
