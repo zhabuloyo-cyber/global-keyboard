@@ -14,6 +14,7 @@
 
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <notify.h>
 
 #define FBLog(fmt, ...) NSLog((@"[怂皮花蛋/FolderBG] " fmt), ##__VA_ARGS__)
@@ -34,6 +35,7 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 @interface SBFloatyFolderBackgroundClipView : UIView
 - (UIView *)backgroundView;
 - (CGFloat)cornerRadius;
+- (void)setCornerRadius:(CGFloat)radius;
 @end
 
 #pragma mark - 配置状态
@@ -233,6 +235,36 @@ static void FBRefreshVisible(void) {
     for (UIWindow *w in [UIApplication sharedApplication].windows) FBWalk(w);
 }
 
+#pragma mark - 圆角跟随（系统文件夹背景是 continuous corner）
+
+// 按优先级取系统当前圆角，优先跟随 backgroundView 的真实 layer 圆角
+static CGFloat FBResolveCornerRadius(UIView *clip, UIView *bg) {
+    CGFloat r = 0.0;
+    if (bg) r = bg.layer.cornerRadius;                 // SBFolderBackgroundView -_setContinuousCornerRadius:
+    if (r <= 0.0) { @try { r = [clip cornerRadius]; } @catch (NSException *e) { } }
+    if (r <= 0.0 && bg) { @try { r = [bg cornerRadius]; } @catch (NSException *e) { } }
+    if (r <= 0.0) r = clip.layer.cornerRadius;
+    if (r <= 0.0) {
+        Class fv = NSClassFromString(@"SBFloatyFolderView");
+        if (fv && [fv respondsToSelector:@selector(defaultCornerRadius)]) {
+            @try { r = [fv defaultCornerRadius]; } @catch (NSException *e) { }
+        }
+    }
+    return r;
+}
+
+// 把系统圆角曲线一起复制过来；iOS 13+ 连续圆角与系统观感一致
+static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
+    custom.layer.cornerRadius = FBResolveCornerRadius(clip, bg);
+    if (@available(iOS 13.0, *)) {
+        CACornerCurve curve = bg ? bg.layer.cornerCurve : nil;
+        if (!curve) curve = clip.layer.cornerCurve;
+        custom.layer.cornerCurve = curve ?: kCACornerCurveContinuous;
+    }
+    custom.layer.masksToBounds = YES;
+    custom.clipsToBounds = YES;
+}
+
 #pragma mark - Hooks
 
 %hook SBFloatyFolderView
@@ -275,12 +307,17 @@ static void FBRefreshVisible(void) {
     custom.frame = self.bounds;
     bg.alpha = 0.0;
 
-    CGFloat radius = 0.0;
-    @try { radius = [self cornerRadius]; } @catch (NSException *e) { }
-    custom.layer.cornerRadius = radius;
-    custom.layer.masksToBounds = YES;
+    // 每次布局都重新取系统圆角：文件夹展开/收起动画时圆角会变化
+    FBApplyCorner(custom, self, bg);
 
     [st applyToView:custom];
+}
+
+// 系统设置圆角时立刻同步给自定义背景，不必等下一次 layoutSubviews
+- (void)setCornerRadius:(CGFloat)radius {
+    %orig(radius);
+    UIView *custom = [self viewWithTag:kFBBGTag];
+    if (custom) FBApplyCorner(custom, self, [self backgroundView]);
 }
 
 %end
