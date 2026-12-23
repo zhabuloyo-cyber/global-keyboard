@@ -118,7 +118,7 @@
 			<key>label</key>
 			<string>文件夹音效</string>
 			<key>footerText</key>
-			<string>开启后，打开文件夹时播放音效；关闭文件夹时立即静音。音效文件位于 /var/mobile/Library/FolderBackground/open.wav，可用 SoundPath 自定义。</string>
+			<string>开启后：打开文件夹播放音效，视频背景也会带声音；关闭文件夹立即静音。关闭开关则全程无声。音效文件 /var/mobile/Library/FolderBackground/open.wav，可用 SoundPath 自定义。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
