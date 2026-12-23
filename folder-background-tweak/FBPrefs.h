@@ -12,8 +12,16 @@
 //  写入后发 Darwin 通知 com.songpihuadan.folderbg.changed，
 //  SpringBoard 里的 tweak 收到后 reload + 刷新已存在的文件夹视图。
 //
-//  配置字段： Enabled / DimAlpha / ImageB64 / ImageName / VideoB64 / VideoName
+//  配置字段： Enabled / DimAlpha / Mode / ImagePath / ImageName / ImageB64
+//            / VideoPath / VideoName / VideoB64
+//  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
+//  素材优先直接落盘到公共目录，配置只传路径，因此不限制文件大小；
+//  落盘失败才回退到 base64 剪贴板通道。
 //
+
+static NSString * const kFBMediaDir    = @"/var/mobile/Library/FolderBackground";
+static NSString * const kFBImageFile   = @"/var/mobile/Library/FolderBackground/custom.jpg";
+static NSString * const kFBVideoFile   = @"/var/mobile/Library/FolderBackground/custom.mp4";
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -87,9 +95,17 @@ static inline NSString * FBPrefsStatusText(void) {
     NSString *img = [cfg[@"ImageName"] length] ? cfg[@"ImageName"] : nil;
     NSString *b64i = cfg[@"ImageB64"];
     NSString *b64v = cfg[@"VideoB64"];
+    NSString *mode = cfg[@"Mode"] ?: @"default";
     NSString *media = @"默认背景图";
-    if ([b64v length] > 1000) media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
-    else if ([b64i length] > 100 || img) media = [NSString stringWithFormat:@"自定义图片 %@", img ?: @""];
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@",
-            on ? @"开" : @"关", dim * 100, media];
+    if ([mode isEqualToString:@"video"])
+        media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
+    else if ([mode isEqualToString:@"image"])
+        media = [NSString stringWithFormat:@"自定义图片 %@", img ?: @""];
+    else if ([b64v length] > 1000) media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
+    else if ([b64i length] > 100) media = [NSString stringWithFormat:@"自定义图片 %@", img ?: @""];
+    BOOL hasImg = ([cfg[@"ImagePath"] length] > 0 || [b64i length] > 100);
+    BOOL hasVid = ([cfg[@"VideoPath"] length] > 0 || [b64v length] > 1000);
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n已保存素材：图片%@ / 视频%@",
+            on ? @"开" : @"关", dim * 100, media,
+            hasImg ? @"✓" : @"✗", hasVid ? @"✓" : @"✗"];
 }
