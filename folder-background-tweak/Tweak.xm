@@ -7,6 +7,8 @@
 //    SBFloatyFolderBackgroundClipView layoutSubviews       → 插入自定义背景层（自带圆角裁剪）
 //
 //  配置优先级：剪贴板 FBCFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
+//  设置面板字段：Enabled / DimAlpha / ImageB64 / ImageName / VideoB64 / VideoName
+//  VideoB64 会解码到 SpringBoard 自身 Caches 再交给 AVPlayerLooper 静音循环
 //  改完配置发 Darwin 通知 com.songpihuadan.folderbg.changed 即可实时刷新，无需 respring
 //
 
@@ -56,6 +58,13 @@ static NSString * FBCachePath(void) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = p.firstObject ?: NSTemporaryDirectory();
     return [dir stringByAppendingPathComponent:@"fb_folderbg_cfg.json"];
+}
+
+// 设置面板选的视频以 base64 走剪贴板，解码后落到 SpringBoard 自己的 Caches
+static NSString * FBCacheVideoPath(void) {
+    NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    NSString *dir = p.firstObject ?: NSTemporaryDirectory();
+    return [dir stringByAppendingPathComponent:@"fb_folderbg_video.mp4"];
 }
 
 @implementation FBState
@@ -110,6 +119,23 @@ static NSString * FBCachePath(void) {
         if (imgData) b64img = [UIImage imageWithData:imgData];
     }
     self.clipboardImage = b64img;
+
+    // 4) 视频 base64（设置面板通道）：解码到自身 Caches 供 AVPlayer 读取
+    NSString *b64v = cfg[@"VideoB64"];
+    if ([b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
+        NSData *vd = [[NSData alloc] initWithBase64EncodedString:b64v
+                                                         options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (vd) {
+            NSString *vp = FBCacheVideoPath();
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSDictionary *attr = [fm attributesOfItemAtPath:vp error:nil];
+            if (!attr || [attr[NSFileAttributeSize] unsignedLongLongValue] != vd.length) {
+                [vd writeToFile:vp atomically:YES];
+                FBLog(@"video decoded -> %@ (%lu bytes)", vp, (unsigned long)vd.length);
+            }
+            self.videoPath = vp;
+        }
+    }
 
     FBLog(@"reload enabled=%d dim=%.2f image=%@ clipImage=%@ video=%@",
           self.enabled, self.dim, self.imagePath, b64img ? @"yes" : @"no", self.videoPath);
