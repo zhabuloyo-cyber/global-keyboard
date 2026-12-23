@@ -44,7 +44,12 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 @interface SBFolderController : UIViewController
 - (BOOL)isOpen;
 - (void)setOpen:(BOOL)open;
+- (void)folderControllerDidOpen:(id)arg;
+- (void)folderControllerDidClose:(id)arg;
 @end
+
+// 文件夹展开状态（音效/视频播放只在展开时生效，收起立即静音）
+static BOOL sFBFolderOpen = NO;
 
 #pragma mark - 配置状态
 
@@ -199,7 +204,7 @@ static NSString * FBCacheVideoPath(void) {
             [self.player pause];
             AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:vp]];
             AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
-            q.muted = YES;
+            q.muted = !self.soundEnabled;   // 声音开关控制视频背景是否发声
             AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
             AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
             pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
@@ -213,7 +218,9 @@ static NSString * FBCacheVideoPath(void) {
             [host.layer insertSublayer:self.playerLayer atIndex:0];
         }
         self.playerLayer.frame = host.bounds;
-        [self.player play];
+        self.player.muted = !self.soundEnabled;
+        if (sFBFolderOpen) [self.player play];
+        else [self.player pause];           // 文件夹收起时静音且不播放
         iv.hidden = YES;
     } else {
         [self.player pause];
@@ -272,6 +279,10 @@ static NSString * FBCacheVideoPath(void) {
     NSString *p = st.soundPath;
     if (!p.length || ![[NSFileManager defaultManager] fileExistsAtPath:p]) return;
     @try {
+        // 保证 SpringBoard 里能出声（不依赖当前 audio session / 静音键状态）
+        AVAudioSession *sess = [AVAudioSession sharedInstance];
+        [sess setCategory:AVAudioSessionCategoryPlayback error:nil];
+        [sess setActive:YES error:nil];
         if (!self.audioPlayer || ![p isEqualToString:self.loadedPath]) {
             self.audioPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] error:nil];
             [self.audioPlayer prepareToPlay];
@@ -295,6 +306,24 @@ static NSString * FBCacheVideoPath(void) {
 }
 
 @end
+
+// 多个系统入口都会报告文件夹展开/收起，用状态去重避免重复播放
+static void FBFolderOpened(BOOL open) {
+    if (open == sFBFolderOpen) return;
+    sFBFolderOpen = open;
+    FBState *st = [FBState shared];
+    if (open) {
+        [[FBSound shared] playOpen];
+        st.player.muted = !st.soundEnabled;
+        [st.player play];
+        FBLog(@"folder opened (sound=%d)", st.soundEnabled);
+    } else {
+        [[FBSound shared] stop];
+        [st.player pause];
+        st.player.muted = YES;
+        FBLog(@"folder closed, muted");
+    }
+}
 
 #pragma mark - 刷新已存在的视图
 
@@ -371,11 +400,18 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 
 // 打开文件夹有声音，关闭文件夹立即静音；声音开关关闭时全程不播放
 - (void)setOpen:(BOOL)open {
-    BOOL was = NO;
-    @try { was = [self isOpen]; } @catch (NSException *e) { }
     %orig(open);
-    if (open && !was) [[FBSound shared] playOpen];
-    else if (!open && was) [[FBSound shared] stop];
+    FBFolderOpened(open);
+}
+
+- (void)folderControllerDidOpen:(id)arg {
+    %orig(arg);
+    FBFolderOpened(YES);
+}
+
+- (void)folderControllerDidClose:(id)arg {
+    %orig(arg);
+    FBFolderOpened(NO);
 }
 
 %end
@@ -431,7 +467,9 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
     int token = 0;
     notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {
         FBLog(@"config changed");
-        [[FBState shared] reload];
+        FBState *st = [FBState shared];
+        [st reload];
+        st.player.muted = !st.soundEnabled;  // 声音开关即时生效
         FBRefreshVisible();
     });
 }
