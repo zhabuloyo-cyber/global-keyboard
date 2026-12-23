@@ -1,6 +1,8 @@
 # 自定义文件夹背景 - 怂皮花蛋
 # 目标环境：Dopamine rootless / ElleKit / iOS 16.2
 THEOS_PACKAGE_SCHEME = rootless
+# 设备重新越狱后 dpkg 架构为 iphoneos-arm64e，包必须匹配
+THEOS_PACKAGE_ARCH = iphoneos-arm64e
 
 TARGET := iphone:clang:latest:12.0
 TARGET_VERSION := 0.0.1
