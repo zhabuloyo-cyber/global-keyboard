@@ -54,7 +54,7 @@
 			<key>label</key>
 			<string>自定义图片</string>
 			<key>footerText</key>
-			<string>从相册选一张图片作为文件夹背景，等比铺满并自动跟随系统圆角裁剪。</string>
+			<string>从相册选一张图片作为文件夹背景，等比铺满并跟随系统圆角裁剪。已保存的素材随时可以切回来。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -63,6 +63,14 @@
 			<string>从相册选择图片</string>
 			<key>action</key>
 			<string>chooseImage:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>切换到已保存的图片</string>
+			<key>action</key>
+			<string>useSavedImage:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -78,7 +86,7 @@
 			<key>label</key>
 			<string>自定义视频</string>
 			<key>footerText</key>
-			<string>视频背景静音循环播放，优先级高于图片。建议不超过 20 MB 的短视频。</string>
+			<string>视频背景静音循环播放，不限大小。选中即切换，随时可以切回图片。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -87,6 +95,14 @@
 			<string>从相册选择视频</string>
 			<key>action</key>
 			<string>chooseVideo:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>切换到已保存的视频</string>
+			<key>action</key>
+			<string>useSavedVideo:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
