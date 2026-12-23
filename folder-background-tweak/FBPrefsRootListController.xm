@@ -56,7 +56,8 @@
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key = [specifier propertyForKey:@"key"];
-    if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"]) {
+    if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
+        [key isEqualToString:@"SoundEnabled"]) {
         NSMutableDictionary *cfg = FBPrefsMutableConfig();
         cfg[key] = value;
         FBPrefsWriteConfig(cfg);
@@ -238,7 +239,7 @@
 }
 
 - (void)resetAll:(id)sender {
-    FBPrefsWriteConfig(@{ @"Enabled": @YES, @"DimAlpha": @0.25, @"Mode": @"default" });
+    FBPrefsWriteConfig(@{ @"Enabled": @YES, @"DimAlpha": @0.25, @"Mode": @"default", @"SoundEnabled": @NO });
     FBPrefsNotify();
     [self showTitle:@"已恢复默认" msg:@"开关、暗化程度与当前背景全部恢复默认。已保存的素材文件仍保留。"];
 }
