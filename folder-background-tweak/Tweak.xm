@@ -25,6 +25,7 @@ static NSString * const kFBPrefix       = @"FBCFG_V1:";
 static NSString * const kFBNotifyName   = @"com.songpihuadan.folderbg.changed";
 static NSString * const kFBPlistPath    = @"/var/mobile/Library/Preferences/com.songpihuadan.folderbg.plist";
 static NSString * const kFBDefaultImage = @"/var/mobile/Library/FolderBackground/bg.png";
+static NSString * const kFBDefaultSound = @"/var/mobile/Library/FolderBackground/open.wav";
 
 static NSInteger const kFBBGTag  = 0x46424731; // 'FBG1' 自定义背景容器
 static NSInteger const kFBIVTag  = 0x46424732; // 'FBG2' 图片层
@@ -40,6 +41,11 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 - (void)setCornerRadius:(CGFloat)radius;
 @end
 
+@interface SBFolderController : UIViewController
+- (BOOL)isOpen;
+- (void)setOpen:(BOOL)open;
+@end
+
 #pragma mark - 配置状态
 
 @interface FBState : NSObject
@@ -48,6 +54,8 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 @property (nonatomic, strong) NSString *imagePath;
 @property (nonatomic, strong) NSString *videoPath;
 @property (nonatomic, strong) NSString *mode; // image / video / default：选中什么就是什么
+@property (nonatomic) BOOL soundEnabled;
+@property (nonatomic, strong) NSString *soundPath;
 @property (nonatomic, strong) UIImage *clipboardImage;
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) AVQueuePlayer *player;
@@ -122,6 +130,8 @@ static NSString * FBCacheVideoPath(void) {
     if (!m && cfg[@"VideoB64"]) m = @"video";
     else if (!m && cfg[@"ImageB64"]) m = @"image";
     self.mode = m ?: @"default";
+    self.soundEnabled = (v = (cfg[@"SoundEnabled"] ?: file[@"SoundEnabled"])) ? [v boolValue] : NO;
+    self.soundPath = (v = (cfg[@"SoundPath"] ?: file[@"SoundPath"])) ? [v description] : kFBDefaultSound;
 
     UIImage *b64img = nil;
     NSString *b64 = cfg[@"ImageB64"];
@@ -236,6 +246,56 @@ static NSString * FBCacheVideoPath(void) {
 
 @end
 
+#pragma mark - 文件夹音效
+
+@interface FBSound : NSObject
+@property (nonatomic, strong) AVAudioPlayer *audioPlayer;
+@property (nonatomic, strong) NSString *loadedPath;
++ (instancetype)shared;
+- (void)playOpen;
+- (void)stop;
+@end
+
+@implementation FBSound
+
++ (instancetype)shared {
+    static FBSound *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [FBSound new]; });
+    return s;
+}
+
+// 打开文件夹时播放；开关关闭或文件不存在时静默
+- (void)playOpen {
+    FBState *st = [FBState shared];
+    if (!st.soundEnabled) return;
+    NSString *p = st.soundPath;
+    if (!p.length || ![[NSFileManager defaultManager] fileExistsAtPath:p]) return;
+    @try {
+        if (!self.audioPlayer || ![p isEqualToString:self.loadedPath]) {
+            self.audioPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] error:nil];
+            [self.audioPlayer prepareToPlay];
+            self.loadedPath = p;
+        }
+        self.audioPlayer.volume = 0.7f;
+        self.audioPlayer.currentTime = 0;
+        [self.audioPlayer play];
+        FBLog(@"sound play %@", p);
+    } @catch (NSException *e) {
+        FBLog(@"sound play failed: %@", e);
+    }
+}
+
+// 关闭文件夹立即静音
+- (void)stop {
+    @try {
+        [self.audioPlayer stop];
+        self.audioPlayer.currentTime = 0;
+    } @catch (NSException *e) { }
+}
+
+@end
+
 #pragma mark - 刷新已存在的视图
 
 static void FBWalk(UIView *v) {
@@ -303,6 +363,19 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 - (void)setBackgroundAlpha:(CGFloat)alpha {
     if ([FBState shared].enabled) %orig(0.0);
     else %orig(alpha);
+}
+
+%end
+
+%hook SBFolderController
+
+// 打开文件夹有声音，关闭文件夹立即静音；声音开关关闭时全程不播放
+- (void)setOpen:(BOOL)open {
+    BOOL was = NO;
+    @try { was = [self isOpen]; } @catch (NSException *e) { }
+    %orig(open);
+    if (open && !was) [[FBSound shared] playOpen];
+    else if (!open && was) [[FBSound shared] stop];
 }
 
 %end
