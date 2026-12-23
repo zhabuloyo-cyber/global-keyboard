@@ -115,17 +115,11 @@
                 // 临时 URL 只在这个 completion 内有效，落盘必须同步完成
                 NSFileManager *fm = [weakSelf mediaManager];
                 [fm removeItemAtPath:kFBVideoFile error:nil];
-                BOOL saved = NO;
-                if (url) saved = [fm copyItemAtURL:url toPath:kFBVideoFile error:nil];
+                NSData *vdata = url ? [NSData dataWithContentsOfURL:url] : nil;
+                BOOL saved = vdata && [vdata writeToFile:kFBVideoFile atomically:YES];
                 NSString *b64 = nil;
-                unsigned long long size = 0;
-                if (saved) {
-                    id n = [[fm attributesOfItemAtPath:kFBVideoFile error:nil] objectForKey:@"NSFileSize"];
-                    size = [n unsignedLongLongValue];
-                } else if (url) {
-                    NSData *d = [NSData dataWithContentsOfURL:url];
-                    if (d) { b64 = [d base64EncodedStringWithOptions:0]; size = d.length; }
-                }
+                if (!saved && vdata) b64 = [vdata base64EncodedStringWithOptions:0];
+                unsigned long long size = vdata.length;
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [weakSelf handleVideo:saved base64:b64 name:name size:size error:error];
