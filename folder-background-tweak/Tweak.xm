@@ -121,20 +121,23 @@ static NSString * FBCacheVideoPath(void) {
     self.clipboardImage = b64img;
 
     // 4) 视频 base64（设置面板通道）：解码到自身 Caches 供 AVPlayer 读取
+    static NSString *sFBLastVideoB64 = nil;
     NSString *b64v = cfg[@"VideoB64"];
     if ([b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
         NSData *vd = [[NSData alloc] initWithBase64EncodedString:b64v
                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (vd) {
             NSString *vp = FBCacheVideoPath();
-            NSFileManager *fm = [NSFileManager defaultManager];
-            NSDictionary *attr = [fm attributesOfItemAtPath:vp error:nil];
-            if (!attr || [attr[NSFileAttributeSize] unsignedLongLongValue] != vd.length) {
+            if (![b64v isEqualToString:sFBLastVideoB64] ||
+                ![[NSFileManager defaultManager] fileExistsAtPath:vp]) {
                 [vd writeToFile:vp atomically:YES];
+                sFBLastVideoB64 = [b64v copy];
                 FBLog(@"video decoded -> %@ (%lu bytes)", vp, (unsigned long)vd.length);
             }
             self.videoPath = vp;
         }
+    } else {
+        sFBLastVideoB64 = nil;
     }
 
     FBLog(@"reload enabled=%d dim=%.2f image=%@ clipImage=%@ video=%@",
