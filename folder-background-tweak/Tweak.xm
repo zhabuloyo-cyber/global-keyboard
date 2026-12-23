@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <notify.h>
 
 #define FBLog(fmt, ...) NSLog((@"[怂皮花蛋/FolderBG] " fmt), ##__VA_ARGS__)
@@ -237,17 +238,28 @@ static void FBRefreshVisible(void) {
 
 #pragma mark - 圆角跟随（系统文件夹背景是 continuous corner）
 
+// 私有类方法没在 SDK 头里声明，用 KVC 读 cornerRadius
+static CGFloat FBKVCFloat(id obj, NSString *key) {
+    if (!obj) return 0.0;
+    @try {
+        id v = [obj valueForKey:key];
+        if ([v respondsToSelector:@selector(doubleValue)]) return [v doubleValue];
+    } @catch (NSException *e) { }
+    return 0.0;
+}
+
 // 按优先级取系统当前圆角，优先跟随 backgroundView 的真实 layer 圆角
 static CGFloat FBResolveCornerRadius(UIView *clip, UIView *bg) {
-    CGFloat r = 0.0;
-    if (bg) r = bg.layer.cornerRadius;                 // SBFolderBackgroundView -_setContinuousCornerRadius:
-    if (r <= 0.0) { @try { r = [clip cornerRadius]; } @catch (NSException *e) { } }
-    if (r <= 0.0 && bg) { @try { r = [bg cornerRadius]; } @catch (NSException *e) { } }
+    CGFloat r = bg ? bg.layer.cornerRadius : 0.0;      // SBFolderBackgroundView -_setContinuousCornerRadius:
+    if (r <= 0.0) r = FBKVCFloat(bg, @"cornerRadius");
+    if (r <= 0.0) r = FBKVCFloat(clip, @"cornerRadius");
     if (r <= 0.0) r = clip.layer.cornerRadius;
     if (r <= 0.0) {
         Class fv = NSClassFromString(@"SBFloatyFolderView");
-        if (fv && [fv respondsToSelector:@selector(defaultCornerRadius)]) {
-            @try { r = [fv defaultCornerRadius]; } @catch (NSException *e) { }
+        SEL sel = NSSelectorFromString(@"defaultCornerRadius");
+        if (fv && [fv respondsToSelector:sel]) {
+            CGFloat (*fn)(id, SEL) = (CGFloat (*)(id, SEL))objc_msgSend;
+            @try { r = fn(fv, sel); } @catch (NSException *e) { }
         }
     }
     return r;
@@ -257,8 +269,13 @@ static CGFloat FBResolveCornerRadius(UIView *clip, UIView *bg) {
 static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
     custom.layer.cornerRadius = FBResolveCornerRadius(clip, bg);
     if (@available(iOS 13.0, *)) {
-        CACornerCurve curve = bg ? bg.layer.cornerCurve : nil;
-        if (!curve) curve = clip.layer.cornerCurve;
+        NSString *curve = nil;
+        @try { curve = [bg.layer valueForKey:@"cornerCurve"]; } @catch (NSException *e) { }
+        if (![curve isKindOfClass:[NSString class]]) curve = nil;
+        if (!curve) {
+            @try { curve = [clip.layer valueForKey:@"cornerCurve"]; } @catch (NSException *e) { }
+        }
+        if (![curve isKindOfClass:[NSString class]]) curve = nil;
         custom.layer.cornerCurve = curve ?: kCACornerCurveContinuous;
     }
     custom.layer.masksToBounds = YES;
