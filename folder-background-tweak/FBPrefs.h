@@ -106,7 +106,7 @@ static inline NSString * FBPrefsStatusText(void) {
     BOOL hasImg = ([cfg[@"ImagePath"] length] > 0 || [b64i length] > 100);
     BOOL hasVid = ([cfg[@"VideoPath"] length] > 0 || [b64v length] > 1000);
     BOOL sound = cfg[@"SoundEnabled"] ? [cfg[@"SoundEnabled"] boolValue] : NO;
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n已保存素材：图片%@ / 视频%@\n文件夹音效：%@",
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n已保存素材：图片%@ / 视频%@\n视频声音：%@",
             on ? @"开" : @"关", dim * 100, media,
             hasImg ? @"✓" : @"✗", hasVid ? @"✓" : @"✗", sound ? @"开" : @"关"];
 }
