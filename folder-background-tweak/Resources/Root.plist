@@ -118,7 +118,7 @@
 			<key>label</key>
 			<string>文件夹音效</string>
 			<key>footerText</key>
-			<string>开启后：打开文件夹播放音效，视频背景也会带声音；关闭文件夹立即静音。关闭开关则全程无声。音效文件 /var/mobile/Library/FolderBackground/open.wav，可用 SoundPath 自定义。</string>
+			<string>只控制视频背景是否发声：开启后打开文件夹时视频带声音，关闭文件夹立即静音；关闭开关则视频始终静音。清除视频背景后不会有任何声音。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -130,7 +130,7 @@
 			<key>key</key>
 			<string>SoundEnabled</string>
 			<key>label</key>
-			<string>打开文件夹音效</string>
+			<string>视频背景声音</string>
 		</dict>
 		<dict>
 			<key>cell</key>
