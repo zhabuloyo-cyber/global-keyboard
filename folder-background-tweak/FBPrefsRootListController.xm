@@ -4,6 +4,7 @@
 //
 //  运行在设置 App。所有改动写入 generalPasteboard 的 FBCFG_V1: 配置，
 //  并立刻发 Darwin 通知让 SpringBoard 里的 tweak reload，无需 respring。
+//  素材优先落盘到公共目录（配置只传路径，不限制大小），失败才回退 base64。
 //
 
 #import <Preferences/PSListController.h>
@@ -40,6 +41,12 @@
     }
     FBPrefsNotify();
     [self showTitle:@"已生效" msg:msg];
+}
+
+- (NSFileManager *)mediaManager {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kFBMediaDir withIntermediateDirectories:YES attributes:nil error:nil];
+    return fm;
 }
 
 #pragma mark - 开关 / 滑块
@@ -105,17 +112,30 @@
         } else {
             [provider loadFileRepresentationForTypeIdentifier:@"public.movie"
                 completionHandler:^(NSURL * _Nullable url, NSError * _Nullable error) {
-                NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
+                // 临时 URL 只在这个 completion 内有效，落盘必须同步完成
+                NSFileManager *fm = [weakSelf mediaManager];
+                [fm removeItemAtPath:kFBVideoFile error:nil];
+                BOOL saved = NO;
+                if (url) saved = [fm copyItemAtURL:url toPath:kFBVideoFile error:nil];
+                NSString *b64 = nil;
+                unsigned long long size = 0;
+                if (saved) {
+                    id n = [[fm attributesOfItemAtPath:kFBVideoFile error:nil] objectForKey:@"NSFileSize"];
+                    size = [n unsignedLongLongValue];
+                } else if (url) {
+                    NSData *d = [NSData dataWithContentsOfURL:url];
+                    if (d) { b64 = [d base64EncodedStringWithOptions:0]; size = d.length; }
+                }
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf handleVideo:data name:name error:error];
+                    [weakSelf handleVideo:saved base64:b64 name:name size:size error:error];
                 });
             }];
         }
     }];
 }
 
-// 图片：等比缩到最长边 1600 后转 JPEG，避免剪贴板塞入超大 base64
+// 图片：等比缩到最长边 1600 后转 JPEG，落盘到公共目录
 - (void)handleImage:(NSData *)data error:(NSError *)error {
     if (!data) {
         [self showTitle:@"读取失败" msg:error.localizedDescription ?: @"未知错误"];
@@ -139,62 +159,94 @@
         return;
     }
 
+    BOOL saved = [jpg writeToFile:kFBImageFile atomically:YES];
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
+    if (saved) {
+        cfg[@"ImagePath"] = kFBImageFile;
+        [cfg removeObjectForKey:@"ImageB64"];
+    } else {
+        cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
+        [cfg removeObjectForKey:@"ImagePath"];
+    }
     cfg[@"ImageName"] = @"相册图片";
-    [cfg removeObjectForKey:@"VideoB64"];
-    [cfg removeObjectForKey:@"VideoName"];
+    cfg[@"Mode"] = @"image";                 // 选中什么就是什么
     [self applyConfig:cfg success:[NSString stringWithFormat:
-        @"已换成你选的图片（%.1f KB）。\n打开任意文件夹即可看到效果。", jpg.length / 1024.0]];
+        @"已切换到你选的图片（%.1f KB，%@）。\n打开任意文件夹即可看到效果。",
+        jpg.length / 1024.0, saved ? @"已保存" : @"走剪贴板通道"]];
 }
 
-// 视频：base64 走同一通道，SpringBoard 侧解码到自己 Caches 再循环播放
-- (void)handleVideo:(NSData *)data name:(NSString *)name error:(NSError *)error {
-    if (!data) {
-        [self showTitle:@"读取失败" msg:error.localizedDescription ?: @"未知错误"];
+// 视频：不限大小，优先落盘（配置只传路径），落盘失败才用 base64 兜底
+- (void)handleVideo:(BOOL)saved base64:(NSString *)b64 name:(NSString *)name
+               size:(unsigned long long)size error:(NSError *)error {
+    if (!saved && !b64) {
+        [self showTitle:@"读取失败" msg:error.localizedDescription ?: @"无法读取该视频"];
         return;
     }
-    if (data.length < 10000) {
-        [self showTitle:@"视频太小" msg:@"读取失败，请换一个视频"];
-        return;
-    }
-    if (data.length > 20 * 1024 * 1024) {
-        [self showTitle:@"视频太大" msg:[NSString stringWithFormat:
-            @"所选视频 %.1f MB，剪贴板通道建议不超过 20 MB。\n请换一个短视频。",
-            data.length / 1024.0 / 1024.0]];
-        return;
-    }
-
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    cfg[@"VideoB64"] = [data base64EncodedStringWithOptions:0];
+    if (saved) {
+        cfg[@"VideoPath"] = kFBVideoFile;
+        [cfg removeObjectForKey:@"VideoB64"];
+    } else {
+        cfg[@"VideoB64"] = b64;
+        [cfg removeObjectForKey:@"VideoPath"];
+    }
     cfg[@"VideoName"] = name;
-    [cfg removeObjectForKey:@"ImageB64"];
-    [cfg removeObjectForKey:@"ImageName"];
+    cfg[@"Mode"] = @"video";
     [self applyConfig:cfg success:[NSString stringWithFormat:
-        @"已换成你选的视频（%.1f MB，静音循环播放）。\n打开任意文件夹即可看到效果。",
-        data.length / 1024.0 / 1024.0]];
+        @"已切换到你选的视频（%.1f MB，静音循环播放，%@）。\n打开任意文件夹即可看到效果。",
+        size / 1024.0 / 1024.0, saved ? @"已落盘不限大小" : @"走剪贴板通道"]];
 }
 
-#pragma mark - 清除 / 刷新 / 状态
+#pragma mark - 随意切换 / 清除 / 刷新 / 状态
+
+- (void)useSavedImage:(id)sender {
+    NSDictionary *cfg = FBPrefsReadConfig();
+    BOOL has = ([cfg[@"ImagePath"] length] > 0 || [cfg[@"ImageB64"] length] > 100);
+    if (!has) {
+        [self showTitle:@"没有已保存的图片" msg:@"请先用「从相册选择图片」选一张。"];
+        return;
+    }
+    NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+    c[@"Mode"] = @"image";
+    [self applyConfig:c success:@"已切换到已保存的图片。"];
+}
+
+- (void)useSavedVideo:(id)sender {
+    NSDictionary *cfg = FBPrefsReadConfig();
+    BOOL has = ([cfg[@"VideoPath"] length] > 0 || [cfg[@"VideoB64"] length] > 1000);
+    if (!has) {
+        [self showTitle:@"没有已保存的视频" msg:@"请先用「从相册选择视频」选一个。"];
+        return;
+    }
+    NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+    c[@"Mode"] = @"video";
+    [self applyConfig:c success:@"已切换到已保存的视频。"];
+}
 
 - (void)removeImage:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     [cfg removeObjectForKey:@"ImageB64"];
+    [cfg removeObjectForKey:@"ImagePath"];
     [cfg removeObjectForKey:@"ImageName"];
-    [self applyConfig:cfg success:@"已清除自定义图片，恢复默认背景图。"];
+    if ([cfg[@"Mode"] isEqualToString:@"image"]) cfg[@"Mode"] = @"default";
+    [[self mediaManager] removeItemAtPath:kFBImageFile error:nil];
+    [self applyConfig:cfg success:@"已清除自定义图片。"];
 }
 
 - (void)removeVideo:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     [cfg removeObjectForKey:@"VideoB64"];
+    [cfg removeObjectForKey:@"VideoPath"];
     [cfg removeObjectForKey:@"VideoName"];
+    if ([cfg[@"Mode"] isEqualToString:@"video"]) cfg[@"Mode"] = @"default";
+    [[self mediaManager] removeItemAtPath:kFBVideoFile error:nil];
     [self applyConfig:cfg success:@"已清除自定义视频。"];
 }
 
 - (void)resetAll:(id)sender {
-    FBPrefsWriteConfig(@{ @"Enabled": @YES, @"DimAlpha": @0.25 });
+    FBPrefsWriteConfig(@{ @"Enabled": @YES, @"DimAlpha": @0.25, @"Mode": @"default" });
     FBPrefsNotify();
-    [self showTitle:@"已恢复默认" msg:@"开关、暗化程度与自定义背景全部恢复默认。"];
+    [self showTitle:@"已恢复默认" msg:@"开关、暗化程度与当前背景全部恢复默认。已保存的素材文件仍保留。"];
 }
 
 - (void)refreshNow:(id)sender {
