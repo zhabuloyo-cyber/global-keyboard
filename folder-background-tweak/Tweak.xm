@@ -7,8 +7,9 @@
 //    SBFloatyFolderBackgroundClipView layoutSubviews       → 插入自定义背景层（自带圆角裁剪）
 //
 //  配置优先级：剪贴板 FBCFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
-//  设置面板字段：Enabled / DimAlpha / ImageB64 / ImageName / VideoB64 / VideoName
-//  VideoB64 会解码到 SpringBoard 自身 Caches 再交给 AVPlayerLooper 静音循环
+//  设置面板字段：Enabled / DimAlpha / Mode / ImagePath / ImageB64 / VideoPath / VideoB64
+//  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）；素材落盘不限制大小，
+//  仅在落盘失败时用 base64 兜底，VideoB64 会解码到自身 Caches 再交给 AVPlayerLooper
 //  改完配置发 Darwin 通知 com.songpihuadan.folderbg.changed 即可实时刷新，无需 respring
 //
 
@@ -46,6 +47,7 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 @property (nonatomic) CGFloat dim;
 @property (nonatomic, strong) NSString *imagePath;
 @property (nonatomic, strong) NSString *videoPath;
+@property (nonatomic, strong) NSString *mode; // image / video / default：选中什么就是什么
 @property (nonatomic, strong) UIImage *clipboardImage;
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) AVQueuePlayer *player;
@@ -114,6 +116,13 @@ static NSString * FBCacheVideoPath(void) {
     self.imagePath = (v = (cfg[@"ImagePath"] ?: file[@"ImagePath"])) ? [v description] : kFBDefaultImage;
     self.videoPath = (v = (cfg[@"VideoPath"] ?: file[@"VideoPath"])) ? [v description] : nil;
 
+    // 显示模式：设置面板选什么就是什么；兼容旧的纯 base64 配置
+    NSString *m = (cfg[@"Mode"] ?: file[@"Mode"]);
+    if (![m isKindOfClass:[NSString class]]) m = nil;
+    if (!m && cfg[@"VideoB64"]) m = @"video";
+    else if (!m && cfg[@"ImageB64"]) m = @"image";
+    self.mode = m ?: @"default";
+
     UIImage *b64img = nil;
     NSString *b64 = cfg[@"ImageB64"];
     if ([b64 isKindOfClass:[NSString class]] && b64.length > 100) {
@@ -143,8 +152,8 @@ static NSString * FBCacheVideoPath(void) {
         sFBLastVideoB64 = nil;
     }
 
-    FBLog(@"reload enabled=%d dim=%.2f image=%@ clipImage=%@ video=%@",
-          self.enabled, self.dim, self.imagePath, b64img ? @"yes" : @"no", self.videoPath);
+    FBLog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@",
+          self.enabled, self.dim, self.mode, self.imagePath, b64img ? @"yes" : @"no", self.videoPath);
 }
 
 - (UIImage *)currentImage {
@@ -169,8 +178,12 @@ static NSString * FBCacheVideoPath(void) {
 
     NSString *vp = self.videoPath;
     BOOL videoOK = (vp.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:vp]);
+    BOOL wantVideo;
+    if ([self.mode isEqualToString:@"video"]) wantVideo = YES;
+    else if ([self.mode isEqualToString:@"image"]) wantVideo = NO;
+    else wantVideo = videoOK; // default 兼容 plist 手动配的 VideoPath
 
-    if (videoOK) {
+    if (wantVideo && videoOK) {
         if (!self.playerLayer || ![vp isEqualToString:self.loadedVideoPath]) {
             [self.playerLayer removeFromSuperlayer];
             [self.player pause];
