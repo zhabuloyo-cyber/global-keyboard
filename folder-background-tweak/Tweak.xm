@@ -69,6 +69,7 @@ static BOOL sFBFolderOpen = NO;
 + (instancetype)shared;
 - (void)reload;
 - (UIImage *)currentImage;
+- (BOOL)hasVideoBackground;
 - (void)applyToView:(UIView *)host;
 @end
 
@@ -167,6 +168,16 @@ static NSString * FBCacheVideoPath(void) {
         sFBLastVideoB64 = nil;
     }
 
+    // 视频背景被清除时彻底释放播放器，杜绝后台残留声音
+    if (![self hasVideoBackground]) {
+        [self.player pause];
+        [self.playerLayer removeFromSuperlayer];
+        self.player = nil;
+        self.looper = nil;
+        self.playerLayer = nil;
+        self.loadedVideoPath = nil;
+    }
+
     FBLog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@",
           self.enabled, self.dim, self.mode, self.imagePath, b64img ? @"yes" : @"no", self.videoPath);
 }
@@ -175,6 +186,12 @@ static NSString * FBCacheVideoPath(void) {
     if (self.clipboardImage) return self.clipboardImage;
     if (self.imagePath.length) return [UIImage imageWithContentsOfFile:self.imagePath];
     return nil;
+}
+
+- (BOOL)hasVideoBackground {
+    if ([self.mode isEqualToString:@"image"]) return NO;
+    if (!self.videoPath.length) return NO;
+    return [[NSFileManager defaultManager] fileExistsAtPath:self.videoPath];
 }
 
 - (void)applyToView:(UIView *)host {
@@ -313,13 +330,11 @@ static void FBFolderOpened(BOOL open) {
     sFBFolderOpen = open;
     FBState *st = [FBState shared];
     if (open) {
-        [[FBSound shared] playOpen];
         st.player.muted = !st.soundEnabled;
-        [st.player play];
-        FBLog(@"folder opened (sound=%d)", st.soundEnabled);
+        if ([st hasVideoBackground]) [st.player play];  // 只在确有视频背景时播放
+        FBLog(@"folder opened (sound=%d, video=%d)", st.soundEnabled, [st hasVideoBackground]);
     } else {
-        [[FBSound shared] stop];
-        [st.player pause];
+        [st.player pause];                              // 关闭文件夹立即静音
         st.player.muted = YES;
         FBLog(@"folder closed, muted");
     }
