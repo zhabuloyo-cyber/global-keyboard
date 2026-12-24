@@ -52,17 +52,17 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>自定义图片</string>
+			<string>选择背景素材</string>
 			<key>footerText</key>
-			<string>从相册选一张图片作为文件夹背景，等比铺满并跟随系统圆角裁剪。已保存的素材随时可以切回来。</string>
+			<string>图片和视频统一保存在 /var/mobile/Library/FolderBackground/。从下方统一入口选择，选到什么就立即用什么作为背景，不限制视频大小。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>从相册选择图片</string>
+			<string>选择图片或视频</string>
 			<key>action</key>
-			<string>chooseImage:</string>
+			<string>chooseMedia:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -76,33 +76,17 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>清除自定义图片</string>
-			<key>action</key>
-			<string>removeImage:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>自定义视频</string>
-			<key>footerText</key>
-			<string>视频背景静音循环播放，不限大小。选中即切换，随时可以切回图片。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>从相册选择视频</string>
-			<key>action</key>
-			<string>chooseVideo:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
 			<string>切换到已保存的视频</string>
 			<key>action</key>
 			<string>useSavedVideo:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>清除自定义图片</string>
+			<key>action</key>
+			<string>removeImage:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -75,6 +75,20 @@
 
 #pragma mark - 相册选择
 
+- (void)chooseMedia:(id)sender {
+    if (@available(iOS 14.0, *)) {
+        self.pickMode = 3; // 图片和视频统一选择，选中什么就用什么
+        PHPickerConfiguration *c = [[PHPickerConfiguration alloc] init];
+        c.filter = [PHPickerFilter any];
+        c.selectionLimit = 1;
+        PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:c];
+        p.delegate = self;
+        [self presentViewController:p animated:YES completion:nil];
+    } else {
+        [self showTitle:@"不支持" msg:@"需要 iOS 14 或更高版本"];
+    }
+}
+
 - (void)chooseImage:(id)sender {
     if (@available(iOS 14.0, *)) {
         self.pickMode = 1;
@@ -111,7 +125,8 @@
         id provider = [result itemProvider];
         if (!provider) return;
         __weak typeof(self) weakSelf = self;
-        if (mode == 1) {
+        BOOL isMovie = [provider hasItemConformingToTypeIdentifier:@"public.movie"];
+        if (mode == 1 || (mode == 3 && !isMovie)) {
             [provider loadDataRepresentationForTypeIdentifier:@"public.image"
                 completionHandler:^(NSData * _Nullable data, NSError * _Nullable error) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -166,20 +181,29 @@
         return;
     }
 
-    BOOL saved = [jpg writeToFile:kFBImageFile atomically:YES];
+    NSString *token = [[NSUUID UUID] UUIDString];
+    NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"custom-%@.jpg", token]];
+    BOOL saved = [jpg writeToFile:newPath atomically:YES];
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
+    NSString *oldPath = cfg[@"ImagePath"];
     if (saved) {
-        cfg[@"ImagePath"] = kFBImageFile;
-        [cfg removeObjectForKey:@"ImageB64"];
+        cfg[@"ImagePath"] = newPath;
+        cfg[@"ImageB64"] = @"";
     } else {
-        cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
         [cfg removeObjectForKey:@"ImagePath"];
+        cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
     }
+    cfg[@"ImageToken"] = token;
     cfg[@"ImageName"] = @"相册图片";
     cfg[@"Mode"] = @"image";                 // 选中什么就是什么
-    [self applyConfig:cfg success:[NSString stringWithFormat:
+    BOOL applied = [self applyConfig:cfg success:[NSString stringWithFormat:
         @"已切换到你选的图片（%.1f KB，%@）。\n打开任意文件夹即可看到效果。",
         jpg.length / 1024.0, saved ? @"已保存" : @"走剪贴板通道"]];
+    if (applied && saved && oldPath.length && ![oldPath isEqualToString:newPath] &&
+        [oldPath hasPrefix:kFBMediaDir]) {
+        [[self mediaManager] removeItemAtPath:oldPath error:nil];
+    }
 }
 
 // 视频：不限大小，优先落盘（配置只传路径），落盘失败才用 base64 兜底
@@ -241,12 +265,18 @@
 
 - (void)removeImage:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    [cfg removeObjectForKey:@"ImageB64"];
-    [cfg removeObjectForKey:@"ImagePath"];
-    [cfg removeObjectForKey:@"ImageName"];
+    NSString *oldPath = cfg[@"ImagePath"];
+    cfg[@"ImageB64"] = @"";
+    cfg[@"ImagePath"] = @"";
+    cfg[@"ImageName"] = @"";
+    cfg[@"ImageToken"] = @"";
     if ([cfg[@"Mode"] isEqualToString:@"image"]) cfg[@"Mode"] = @"default";
-    [[self mediaManager] removeItemAtPath:kFBImageFile error:nil];
-    [self applyConfig:cfg success:@"已清除自定义图片。"];
+    BOOL applied = [self applyConfig:cfg success:@"已清除自定义图片。"];
+    if (applied) {
+        if (oldPath.length && [oldPath hasPrefix:kFBMediaDir])
+            [[self mediaManager] removeItemAtPath:oldPath error:nil];
+        [[self mediaManager] removeItemAtPath:kFBImageFile error:nil];
+    }
 }
 
 - (void)removeVideo:(id)sender {
