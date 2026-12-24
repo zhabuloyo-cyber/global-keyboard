@@ -12,13 +12,11 @@
 //  写入后发 Darwin 通知 com.songpihuadan.folderbg.changed，
 //  SpringBoard 里的 tweak 收到后 reload + 刷新已存在的文件夹视图。
 //
-//  配置字段： Enabled / DimAlpha / Mode / ImagePath / ImageName / ImageB64
-//            / VideoPath / VideoName / VideoB64 / VideoToken
-//  每次选新素材都生成新的 Token 和独立文件名，避免旧播放器继续播放旧内容。
-//  图片与视频统一保存在 kFBMediaDir，设置面板可混合选择。
+//  配置字段： Enabled / DimAlpha / Mode / SoundEnabled
+//            / ImageB64 / ImageName / ImageToken / VideoB64 / VideoName / VideoToken
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
-//  素材优先直接落盘到公共目录，配置只传路径，因此不限制文件大小；
-//  落盘失败才回退到 base64 剪贴板通道。
+//  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。
+//  素材数据通过配置直接传递（不依赖跨进程文件路径），同时留存到 kFBMediaDir。
 //
 
 static NSString * const kFBMediaDir    = @"/var/mobile/Library/FolderBackground";
@@ -94,21 +92,13 @@ static inline NSString * FBPrefsStatusText(void) {
     NSDictionary *cfg = FBPrefsReadConfig();
     BOOL on = cfg[@"Enabled"] ? [cfg[@"Enabled"] boolValue] : YES;
     CGFloat dim = cfg[@"DimAlpha"] ? [cfg[@"DimAlpha"] floatValue] : 0.25f;
-    NSString *img = [cfg[@"ImageName"] length] ? cfg[@"ImageName"] : nil;
-    NSString *b64i = cfg[@"ImageB64"];
-    NSString *b64v = cfg[@"VideoB64"];
     NSString *mode = cfg[@"Mode"] ?: @"default";
-    NSString *media = @"默认背景图";
-    if ([mode isEqualToString:@"video"])
+    NSString *media = @"系统默认背景";
+    if ([mode isEqualToString:@"video"] && [cfg[@"VideoB64"] length] > 1000)
         media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
-    else if ([mode isEqualToString:@"image"])
-        media = [NSString stringWithFormat:@"自定义图片 %@", img ?: @""];
-    else if ([b64v length] > 1000) media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
-    else if ([b64i length] > 100) media = [NSString stringWithFormat:@"自定义图片 %@", img ?: @""];
-    BOOL hasImg = ([cfg[@"ImagePath"] length] > 0 || [b64i length] > 100);
-    BOOL hasVid = ([cfg[@"VideoPath"] length] > 0 || [b64v length] > 1000);
+    else if ([mode isEqualToString:@"image"] && [cfg[@"ImageB64"] length] > 100)
+        media = [NSString stringWithFormat:@"自定义图片 %@", cfg[@"ImageName"] ?: @"相册图片"];
     BOOL sound = cfg[@"SoundEnabled"] ? [cfg[@"SoundEnabled"] boolValue] : NO;
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n已保存素材：图片%@ / 视频%@\n视频声音：%@",
-            on ? @"开" : @"关", dim * 100, media,
-            hasImg ? @"✓" : @"✗", hasVid ? @"✓" : @"✗", sound ? @"开" : @"关"];
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n视频声音：%@",
+            on ? @"开" : @"关", dim * 100, media, sound ? @"开" : @"关"];
 }

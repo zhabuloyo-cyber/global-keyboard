@@ -4,7 +4,7 @@
 //
 //  运行在设置 App。所有改动写入 generalPasteboard 的 FBCFG_V1: 配置，
 //  并立刻发 Darwin 通知让 SpringBoard 里的 tweak reload，无需 respring。
-//  素材优先落盘到公共目录（配置只传路径，不限制大小），失败才回退 base64。
+//  图片/视频统一选择并通过配置直接传数据，不依赖跨进程文件可见性，不限制大小。
 //
 
 #import <Preferences/PSListController.h>
@@ -15,7 +15,6 @@
 #import "FBPrefs.h"
 
 @interface FBPrefsRootListController : PSListController <PHPickerViewControllerDelegate>
-@property (nonatomic) NSInteger pickMode; // 1=图片 2=视频
 @end
 
 @interface FBPrefsRootListController ()
@@ -77,37 +76,8 @@
 
 - (void)chooseMedia:(id)sender {
     if (@available(iOS 14.0, *)) {
-        self.pickMode = 3; // 图片和视频统一选择，选中什么就用什么
         PHPickerConfiguration *c = [[PHPickerConfiguration alloc] init];
-        c.filter = nil; // 不过滤，随后按 public.image / public.movie 自动识别
-        c.selectionLimit = 1;
-        PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:c];
-        p.delegate = self;
-        [self presentViewController:p animated:YES completion:nil];
-    } else {
-        [self showTitle:@"不支持" msg:@"需要 iOS 14 或更高版本"];
-    }
-}
-
-- (void)chooseImage:(id)sender {
-    if (@available(iOS 14.0, *)) {
-        self.pickMode = 1;
-        PHPickerConfiguration *c = [[PHPickerConfiguration alloc] init];
-        c.filter = [PHPickerFilter imagesFilter];
-        c.selectionLimit = 1;
-        PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:c];
-        p.delegate = self;
-        [self presentViewController:p animated:YES completion:nil];
-    } else {
-        [self showTitle:@"不支持" msg:@"需要 iOS 14 或更高版本"];
-    }
-}
-
-- (void)chooseVideo:(id)sender {
-    if (@available(iOS 14.0, *)) {
-        self.pickMode = 2;
-        PHPickerConfiguration *c = [[PHPickerConfiguration alloc] init];
-        c.filter = [PHPickerFilter videosFilter];
+        c.filter = nil; // 图片、视频统一入口，按 UTType 自动识别
         c.selectionLimit = 1;
         PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:c];
         p.delegate = self;
@@ -118,7 +88,6 @@
 }
 
 - (void)picker:(id)picker didFinishPicking:(NSArray *)results API_AVAILABLE(ios(14.0)) {
-    NSInteger mode = self.pickMode;
     [picker dismissViewControllerAnimated:YES completion:^{
         if (results.count == 0) return;
         id result = results.firstObject;
@@ -126,7 +95,7 @@
         if (!provider) return;
         __weak typeof(self) weakSelf = self;
         BOOL isMovie = [provider hasItemConformingToTypeIdentifier:@"public.movie"];
-        if (mode == 1 || (mode == 3 && !isMovie)) {
+        if (!isMovie) {
             [provider loadDataRepresentationForTypeIdentifier:@"public.image"
                 completionHandler:^(NSData * _Nullable data, NSError * _Nullable error) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -136,14 +105,13 @@
         } else {
             [provider loadFileRepresentationForTypeIdentifier:@"public.movie"
                 completionHandler:^(NSURL * _Nullable url, NSError * _Nullable error) {
-                // 临时 URL 只在这个 completion 内有效，落盘必须同步完成。
-                // 每个视频使用独立文件名：即使 AVAudioSession/AVPlayer 缓存了旧 URL，
-                // 新 URL 也会强制创建新的 AVPlayerItem，不会继续播放旧视频。
+                // 临时 URL 只在这个 completion 内有效，读取必须同步完成。
+                // 每次选视频生成独立 UUID Token，强制重建播放器，避免复用旧视频。
                 NSString *token = [[NSUUID UUID] UUIDString];
                 NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
                                      [NSString stringWithFormat:@"custom-%@.mp4", token]];
                 NSData *vdata = url ? [NSData dataWithContentsOfURL:url] : nil;
-        BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
+                BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
                 NSString *b64 = vdata ? [vdata base64EncodedStringWithOptions:0] : nil;
                 unsigned long long size = vdata.length;
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
@@ -229,73 +197,31 @@
     }
 }
 
-#pragma mark - 随意切换 / 清除 / 刷新 / 状态
+#pragma mark - 清除 / 刷新 / 状态
 
-- (void)useSavedImage:(id)sender {
-    NSDictionary *cfg = FBPrefsReadConfig();
-    BOOL has = ([cfg[@"ImagePath"] length] > 0 || [cfg[@"ImageB64"] length] > 100);
-    if (!has) {
-        [self showTitle:@"没有已保存的图片" msg:@"请先用「从相册选择图片」选一张。"];
-        return;
-    }
-    NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
-    if ([c[@"ImagePath"] length] > 0) {
-        NSData *data = [NSData dataWithContentsOfFile:c[@"ImagePath"]];
-        if (data) c[@"ImageB64"] = [data base64EncodedStringWithOptions:0];
-        [c removeObjectForKey:@"ImagePath"];
-    }
-    c[@"Mode"] = @"image";
-    [self applyConfig:c success:@"已切换到已保存的图片。"];
-}
-
-- (void)useSavedVideo:(id)sender {
-    NSDictionary *cfg = FBPrefsReadConfig();
-    BOOL has = ([cfg[@"VideoPath"] length] > 0 || [cfg[@"VideoB64"] length] > 1000);
-    if (!has) {
-        [self showTitle:@"没有已保存的视频" msg:@"请先用「从相册选择视频」选一个。"];
-        return;
-    }
-    NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
-    if ([c[@"VideoPath"] length] > 0) {
-        NSData *data = [NSData dataWithContentsOfFile:c[@"VideoPath"]];
-        if (data) c[@"VideoB64"] = [data base64EncodedStringWithOptions:0];
-        [c removeObjectForKey:@"VideoPath"];
-    }
-    c[@"Mode"] = @"video";
-    [self applyConfig:c success:@"已切换到已保存的视频。"];
-}
-
-- (void)removeImage:(id)sender {
+- (void)clearMedia:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    NSString *oldPath = cfg[@"ImagePath"];
+    // 必须写显式空值：仅删字段会让 SpringBoard 回退到旧 plist/旧缓存。
+    cfg[@"Mode"] = @"default";
     cfg[@"ImageB64"] = @"";
     cfg[@"ImagePath"] = @"";
     cfg[@"ImageName"] = @"";
     cfg[@"ImageToken"] = @"";
-    if ([cfg[@"Mode"] isEqualToString:@"image"]) cfg[@"Mode"] = @"default";
-    BOOL applied = [self applyConfig:cfg success:@"已清除自定义图片。"];
-    if (applied) {
-        if (oldPath.length && [oldPath hasPrefix:kFBMediaDir])
-            [[self mediaManager] removeItemAtPath:oldPath error:nil];
-        [[self mediaManager] removeItemAtPath:kFBImageFile error:nil];
-    }
-}
-
-- (void)removeVideo:(id)sender {
-    NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    NSString *oldPath = cfg[@"VideoPath"];
-    // 不能只 removeObjectForKey：缺失字段会让 SpringBoard 回退到旧 plist/旧缓存。
     cfg[@"VideoB64"] = @"";
     cfg[@"VideoPath"] = @"";
     cfg[@"VideoName"] = @"";
     cfg[@"VideoToken"] = @"";
-    if ([cfg[@"Mode"] isEqualToString:@"video"]) cfg[@"Mode"] = @"default";
-    BOOL applied = [self applyConfig:cfg success:@"已清除自定义视频。"];
+    BOOL applied = [self applyConfig:cfg success:@"已清除自定义背景，恢复系统默认文件夹背景。"];
     if (applied) {
-        if (oldPath.length && [oldPath hasPrefix:kFBMediaDir])
-            [[self mediaManager] removeItemAtPath:oldPath error:nil];
-        // 兼容旧版固定文件名，清掉遗留文件。
-        [[self mediaManager] removeItemAtPath:kFBVideoFile error:nil];
+        NSFileManager *fm = [self mediaManager];
+        NSArray *items = [fm contentsOfDirectoryAtPath:kFBMediaDir error:nil];
+        for (NSString *name in items) {
+            if ([name hasPrefix:@"custom-"]) {
+                [fm removeItemAtPath:[kFBMediaDir stringByAppendingPathComponent:name] error:nil];
+            }
+        }
+        [fm removeItemAtPath:kFBImageFile error:nil];
+        [fm removeItemAtPath:kFBVideoFile error:nil];
     }
 }
 
