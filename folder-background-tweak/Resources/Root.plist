@@ -76,9 +76,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>文件夹音效</string>
+			<string>视频声音</string>
 			<key>footerText</key>
-			<string>只控制视频背景是否发声：开启后打开文件夹时视频带声音，关闭文件夹立即静音；关闭开关则视频始终静音。清除视频背景后不会有任何声音。</string>
+			<string>仅控制视频背景是否发声：开启后打开文件夹播放视频声音，关闭文件夹立即静音；关闭开关则视频始终静音。图片和默认背景没有声音。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
