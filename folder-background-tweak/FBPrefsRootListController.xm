@@ -57,6 +57,12 @@
     return fm;
 }
 
+// root 守护进程据此把当前素材复制到 SpringBoard 固定可见的缓存文件。
+- (void)markActiveMedia:(NSString *)path {
+    if (path.length) [path writeToFile:[kFBMediaDir stringByAppendingPathComponent:@"active.path"]
+                            atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 #pragma mark - 开关 / 滑块
 
 // PSSwitchCell、PSSliderCell 的变化：CFPreferences 由 super 写（仅用于面板回显），
@@ -143,8 +149,9 @@
                 NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
                                      [NSString stringWithFormat:@"custom-%@.mp4", token]];
                 NSData *vdata = url ? [NSData dataWithContentsOfURL:url] : nil;
-                BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
-                NSString *b64 = nil;
+        BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
+        if (saved) [weakSelf markActiveMedia:newPath];
+        NSString *b64 = nil;
                 if (!saved && vdata) b64 = [vdata base64EncodedStringWithOptions:0];
                 unsigned long long size = vdata.length;
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
@@ -185,6 +192,7 @@
     NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
                          [NSString stringWithFormat:@"custom-%@.jpg", token]];
     BOOL saved = [jpg writeToFile:newPath atomically:YES];
+    if (saved) [self markActiveMedia:newPath];
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     NSString *oldPath = cfg[@"ImagePath"];
     if (saved) {
@@ -247,6 +255,7 @@
         return;
     }
     NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+    [self markActiveMedia:c[@"ImagePath"]];
     c[@"Mode"] = @"image";
     [self applyConfig:c success:@"已切换到已保存的图片。"];
 }
@@ -259,6 +268,7 @@
         return;
     }
     NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+    [self markActiveMedia:c[@"VideoPath"]];
     c[@"Mode"] = @"video";
     [self applyConfig:c success:@"已切换到已保存的视频。"];
 }

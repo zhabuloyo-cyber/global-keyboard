@@ -22,7 +22,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 # ===== 素材属主修复守护进程 =====
 TOOL_NAME = FBMediaDaemon
 FBMediaDaemon_FILES = FBMediaDaemon.c
-FBMediaDaemon_CFLAGS = -Wall
+FBMediaDaemon_CFLAGS = -Wall -fblocks
 FBMediaDaemon_INSTALL_PATH = /usr/bin
 
 include $(THEOS_MAKE_PATH)/tool.mk
