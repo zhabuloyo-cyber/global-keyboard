@@ -2,7 +2,7 @@
 # 目标环境：Dopamine rootless / ElleKit / iOS 16.2
 THEOS_PACKAGE_SCHEME = rootless
 
-TARGET := iphone:clang:latest:12.0
+TARGET := iphone:clang:latest:14.0
 TARGET_VERSION := 0.0.8
 
 # SpringBoard 是 arm64e 进程；设置 App 也以 arm64e 加载 bundle，

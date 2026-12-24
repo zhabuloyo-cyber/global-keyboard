@@ -24,6 +24,8 @@ jobs:
           curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/download/main-update_3-eabca92/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
           echo "Toolchain root:"; ls "$THEOS/toolchain"
           ls "$THEOS/toolchain/linux/iphone/bin" | head -40
+          # libc++ in this toolchain expects a generated __config_site header.
+          touch "$THEOS/toolchain/linux/iphone/include/c++/v1/__config_site"
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
           cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk iPhoneOS14.5.sdk
           mkdir -p "$THEOS/sdks"
