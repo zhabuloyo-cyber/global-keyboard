@@ -7,8 +7,7 @@ TARGET_VERSION := 0.1.0
 
 # SpringBoard 是 arm64e 进程；设置 App 也以 arm64e 加载 bundle，
 # 编译 fat binary 同时带两种架构，避免 dlopen 报 incompatible architecture。
-# Linux 工具链生成的 arm64e 切片 ObjC 元数据在 iOS 16 上会崩，先只出 arm64 切片（arm64e 设备可直接运行）
-ARCHS := arm64
+ARCHS := arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
