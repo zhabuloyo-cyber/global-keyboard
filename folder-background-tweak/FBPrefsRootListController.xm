@@ -34,13 +34,14 @@
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)applyConfig:(NSDictionary *)cfg success:(NSString *)msg {
+- (BOOL)applyConfig:(NSDictionary *)cfg success:(NSString *)msg {
     if (!FBPrefsWriteConfig(cfg)) {
         [self showTitle:@"写入失败" msg:@"配置无法写入剪贴板，请重试"];
-        return;
+        return NO;
     }
     FBPrefsNotify();
     [self showTitle:@"已生效" msg:msg];
+    return YES;
 }
 
 - (NSFileManager *)mediaManager {
@@ -113,17 +114,22 @@
         } else {
             [provider loadFileRepresentationForTypeIdentifier:@"public.movie"
                 completionHandler:^(NSURL * _Nullable url, NSError * _Nullable error) {
-                // 临时 URL 只在这个 completion 内有效，落盘必须同步完成
+                // 临时 URL 只在这个 completion 内有效，落盘必须同步完成。
+                // 每个视频使用独立文件名：即使 AVAudioSession/AVPlayer 缓存了旧 URL，
+                // 新 URL 也会强制创建新的 AVPlayerItem，不会继续播放旧视频。
                 NSFileManager *fm = [weakSelf mediaManager];
-                [fm removeItemAtPath:kFBVideoFile error:nil];
+                NSString *token = [[NSUUID UUID] UUIDString];
+                NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
+                                     [NSString stringWithFormat:@"custom-%@.mp4", token]];
                 NSData *vdata = url ? [NSData dataWithContentsOfURL:url] : nil;
-                BOOL saved = vdata && [vdata writeToFile:kFBVideoFile atomically:YES];
+                BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
                 NSString *b64 = nil;
                 if (!saved && vdata) b64 = [vdata base64EncodedStringWithOptions:0];
                 unsigned long long size = vdata.length;
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf handleVideo:saved base64:b64 name:name size:size error:error];
+                    [weakSelf handleVideo:saved path:newPath token:token
+                                    base64:b64 name:name size:size error:error];
                 });
             }];
         }
@@ -171,25 +177,34 @@
 }
 
 // 视频：不限大小，优先落盘（配置只传路径），落盘失败才用 base64 兜底
-- (void)handleVideo:(BOOL)saved base64:(NSString *)b64 name:(NSString *)name
+- (void)handleVideo:(BOOL)saved path:(NSString *)path token:(NSString *)token
+             base64:(NSString *)b64 name:(NSString *)name
                size:(unsigned long long)size error:(NSError *)error {
     if (!saved && !b64) {
         [self showTitle:@"读取失败" msg:error.localizedDescription ?: @"无法读取该视频"];
         return;
     }
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
+    NSString *oldPath = cfg[@"VideoPath"];
     if (saved) {
-        cfg[@"VideoPath"] = kFBVideoFile;
-        [cfg removeObjectForKey:@"VideoB64"];
+        cfg[@"VideoPath"] = path;
+        cfg[@"VideoB64"] = @"";       // 明确清空旧 base64，避免回退到旧素材
     } else {
-        cfg[@"VideoB64"] = b64;
         [cfg removeObjectForKey:@"VideoPath"];
+        cfg[@"VideoB64"] = b64;
     }
+    cfg[@"VideoToken"] = token;       // 版本标识：内容变化时强制重建播放器
     cfg[@"VideoName"] = name;
     cfg[@"Mode"] = @"video";
-    [self applyConfig:cfg success:[NSString stringWithFormat:
-        @"已切换到你选的视频（%.1f MB，静音循环播放，%@）。\n打开任意文件夹即可看到效果。",
+    BOOL applied = [self applyConfig:cfg success:[NSString stringWithFormat:
+        @"已切换到你选的视频（%.1f MB，%@）。\n打开任意文件夹即可看到效果。",
         size / 1024.0 / 1024.0, saved ? @"已落盘不限大小" : @"走剪贴板通道"]];
+    // 只有新配置成功生效后才删除旧文件；失败时保留旧素材供恢复。
+    if (applied && oldPath.length && ![oldPath isEqualToString:path]) {
+        if ([oldPath hasPrefix:kFBMediaDir]) {
+            [[self mediaManager] removeItemAtPath:oldPath error:nil];
+        }
+    }
 }
 
 #pragma mark - 随意切换 / 清除 / 刷新 / 状态
@@ -230,12 +245,20 @@
 
 - (void)removeVideo:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
-    [cfg removeObjectForKey:@"VideoB64"];
-    [cfg removeObjectForKey:@"VideoPath"];
-    [cfg removeObjectForKey:@"VideoName"];
+    NSString *oldPath = cfg[@"VideoPath"];
+    // 不能只 removeObjectForKey：缺失字段会让 SpringBoard 回退到旧 plist/旧缓存。
+    cfg[@"VideoB64"] = @"";
+    cfg[@"VideoPath"] = @"";
+    cfg[@"VideoName"] = @"";
+    cfg[@"VideoToken"] = @"";
     if ([cfg[@"Mode"] isEqualToString:@"video"]) cfg[@"Mode"] = @"default";
-    [[self mediaManager] removeItemAtPath:kFBVideoFile error:nil];
-    [self applyConfig:cfg success:@"已清除自定义视频。"];
+    BOOL applied = [self applyConfig:cfg success:@"已清除自定义视频。"];
+    if (applied) {
+        if (oldPath.length && [oldPath hasPrefix:kFBMediaDir])
+            [[self mediaManager] removeItemAtPath:oldPath error:nil];
+        // 兼容旧版固定文件名，清掉遗留文件。
+        [[self mediaManager] removeItemAtPath:kFBVideoFile error:nil];
+    }
 }
 
 - (void)resetAll:(id)sender {

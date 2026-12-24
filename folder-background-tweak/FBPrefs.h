@@ -13,7 +13,8 @@
 //  SpringBoard 里的 tweak 收到后 reload + 刷新已存在的文件夹视图。
 //
 //  配置字段： Enabled / DimAlpha / Mode / ImagePath / ImageName / ImageB64
-//            / VideoPath / VideoName / VideoB64
+//            / VideoPath / VideoName / VideoB64 / VideoToken
+//  每次选新视频都生成新的 VideoToken 和独立文件名，避免旧播放器继续播放旧内容。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  素材优先直接落盘到公共目录，配置只传路径，因此不限制文件大小；
 //  落盘失败才回退到 base64 剪贴板通道。

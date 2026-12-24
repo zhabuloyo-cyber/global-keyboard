@@ -70,6 +70,7 @@ static BOOL sFBFolderOpen = NO;
 - (void)reload;
 - (UIImage *)currentImage;
 - (BOOL)hasVideoBackground;
+- (void)stopVideo;
 - (void)applyToView:(UIView *)host;
 @end
 
@@ -79,11 +80,32 @@ static NSString * FBCachePath(void) {
     return [dir stringByAppendingPathComponent:@"fb_folderbg_cfg.json"];
 }
 
-// 设置面板选的视频以 base64 走剪贴板，解码后落到 SpringBoard 自己的 Caches
-static NSString * FBCacheVideoPath(void) {
+// 设置面板选的视频以 base64 走剪贴板，解码后落到 SpringBoard 自己的 Caches。
+// 文件名带版本标识，避免新视频覆盖旧文件后 AVPlayer 仍持有旧内容。
+static NSString * FBCacheVideoPath(NSString *token) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = p.firstObject ?: NSTemporaryDirectory();
-    return [dir stringByAppendingPathComponent:@"fb_folderbg_video.mp4"];
+    return [dir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"fb_folderbg_video_%@.mp4", token]];
+}
+
+// 空字符串/NSNull 是设置面板的“明确清除”，不能再回退到旧 plist 值。
+static id FBConfigValue(NSDictionary *cfg, NSDictionary *file, NSString *key) {
+    if (cfg && [cfg objectForKey:key] != nil) {
+        id value = cfg[key];
+        return [value isKindOfClass:[NSNull class]] ? nil : value;
+    }
+    return file[key];
+}
+
+static void FBCleanupCachedVideos(NSString *keepPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [FBCacheVideoPath(@".tmp") stringByDeletingLastPathComponent];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![name hasPrefix:@"fb_folderbg_video_"] || ![name hasSuffix:@".mp4"]) continue;
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if (![path isEqualToString:keepPath]) [fm removeItemAtPath:path error:nil];
+    }
 }
 
 @implementation FBState
@@ -125,19 +147,19 @@ static NSString * FBCacheVideoPath(void) {
     NSDictionary *file = [NSDictionary dictionaryWithContentsOfFile:kFBPlistPath] ?: @{};
 
     id v = nil;
-    self.enabled   = (v = (cfg[@"Enabled"]   ?: file[@"Enabled"]))   ? [v boolValue]   : YES;
-    self.dim       = (v = (cfg[@"DimAlpha"]  ?: file[@"DimAlpha"]))  ? [v floatValue]  : 0.25f;
-    self.imagePath = (v = (cfg[@"ImagePath"] ?: file[@"ImagePath"])) ? [v description] : kFBDefaultImage;
-    self.videoPath = (v = (cfg[@"VideoPath"] ?: file[@"VideoPath"])) ? [v description] : nil;
+    self.enabled   = (v = FBConfigValue(cfg, file, @"Enabled"))   ? [v boolValue]   : YES;
+    self.dim       = (v = FBConfigValue(cfg, file, @"DimAlpha"))  ? [v floatValue]  : 0.25f;
+    self.imagePath = (v = FBConfigValue(cfg, file, @"ImagePath")) ? [v description] : kFBDefaultImage;
+    self.videoPath = (v = FBConfigValue(cfg, file, @"VideoPath")) ? [v description] : nil;
 
     // 显示模式：设置面板选什么就是什么；兼容旧的纯 base64 配置
-    NSString *m = (cfg[@"Mode"] ?: file[@"Mode"]);
-    if (![m isKindOfClass:[NSString class]]) m = nil;
-    if (!m && cfg[@"VideoB64"]) m = @"video";
-    else if (!m && cfg[@"ImageB64"]) m = @"image";
+    NSString *m = FBConfigValue(cfg, file, @"Mode");
+    if (![m isKindOfClass:[NSString class]] || m.length == 0) m = nil;
+    if (!m && [FBConfigValue(cfg, file, @"VideoB64") length] > 0) m = @"video";
+    else if (!m && [FBConfigValue(cfg, file, @"ImageB64") length] > 0) m = @"image";
     self.mode = m ?: @"default";
-    self.soundEnabled = (v = (cfg[@"SoundEnabled"] ?: file[@"SoundEnabled"])) ? [v boolValue] : NO;
-    self.soundPath = (v = (cfg[@"SoundPath"] ?: file[@"SoundPath"])) ? [v description] : kFBDefaultSound;
+    self.soundEnabled = (v = FBConfigValue(cfg, file, @"SoundEnabled")) ? [v boolValue] : NO;
+    self.soundPath = (v = FBConfigValue(cfg, file, @"SoundPath")) ? [v description] : kFBDefaultSound;
 
     UIImage *b64img = nil;
     NSString *b64 = cfg[@"ImageB64"];
@@ -148,34 +170,37 @@ static NSString * FBCacheVideoPath(void) {
     }
     self.clipboardImage = b64img;
 
-    // 4) 视频 base64（设置面板通道）：解码到自身 Caches 供 AVPlayer 读取
-    static NSString *sFBLastVideoB64 = nil;
+    // 4) 视频 base64（设置面板通道）：按版本标识解码到独立缓存文件。
+    static NSString *sFBLastVideoToken = nil;
     NSString *b64v = cfg[@"VideoB64"];
     if ([b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
         NSData *vd = [[NSData alloc] initWithBase64EncodedString:b64v
                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (vd) {
-            NSString *vp = FBCacheVideoPath();
-            if (![b64v isEqualToString:sFBLastVideoB64] ||
+            NSString *token = cfg[@"VideoToken"];
+            if (![token isKindOfClass:[NSString class]] || token.length == 0) {
+                token = [NSString stringWithFormat:@"%lu_%lu",
+                         (unsigned long)b64v.hash, (unsigned long)b64v.length];
+            }
+            NSString *vp = FBCacheVideoPath(token);
+            if (![token isEqualToString:sFBLastVideoToken] ||
                 ![[NSFileManager defaultManager] fileExistsAtPath:vp]) {
                 [vd writeToFile:vp atomically:YES];
-                sFBLastVideoB64 = [b64v copy];
+                sFBLastVideoToken = [token copy];
                 FBLog(@"video decoded -> %@ (%lu bytes)", vp, (unsigned long)vd.length);
             }
             self.videoPath = vp;
         }
     } else {
-        sFBLastVideoB64 = nil;
+        sFBLastVideoToken = nil;
     }
 
-    // 视频背景被清除时彻底释放播放器，杜绝后台残留声音
+    // 视频背景被清除时彻底释放播放器，杜绝后台残留声音与旧画面。
     if (![self hasVideoBackground]) {
-        [self.player pause];
-        [self.playerLayer removeFromSuperlayer];
-        self.player = nil;
-        self.looper = nil;
-        self.playerLayer = nil;
-        self.loadedVideoPath = nil;
+        [self stopVideo];
+        FBCleanupCachedVideos(nil);
+    } else {
+        FBCleanupCachedVideos(self.videoPath);
     }
 
     FBLog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@",
@@ -192,6 +217,16 @@ static NSString * FBCacheVideoPath(void) {
     if ([self.mode isEqualToString:@"image"]) return NO;
     if (!self.videoPath.length) return NO;
     return [[NSFileManager defaultManager] fileExistsAtPath:self.videoPath];
+}
+
+- (void)stopVideo {
+    [self.player pause];
+    self.player.muted = YES;
+    [self.playerLayer removeFromSuperlayer];
+    self.player = nil;
+    self.looper = nil;
+    self.playerLayer = nil;
+    self.loadedVideoPath = nil;
 }
 
 - (void)applyToView:(UIView *)host {
@@ -240,8 +275,8 @@ static NSString * FBCacheVideoPath(void) {
         else [self.player pause];           // 文件夹收起时静音且不播放
         iv.hidden = YES;
     } else {
-        [self.player pause];
-        [self.playerLayer removeFromSuperlayer];
+        // 无视频（包括 Mode=image/default、视频已清除）时销毁全部播放器对象。
+        [self stopVideo];
         iv.hidden = NO;
         UIImage *img = [self currentImage];
         if (img) {
