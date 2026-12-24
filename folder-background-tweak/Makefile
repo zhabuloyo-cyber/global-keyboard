@@ -3,11 +3,11 @@
 THEOS_PACKAGE_SCHEME = rootless
 
 TARGET := iphone:clang:latest:14.0
-TARGET_VERSION := 0.1.1
+TARGET_VERSION := 0.1.2
 
 # SpringBoard 是 arm64e 进程；设置 App 也以 arm64e 加载 bundle，
 # 编译 fat binary 同时带两种架构，避免 dlopen 报 incompatible architecture。
-ARCHS := arm64e
+ARCHS := arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
