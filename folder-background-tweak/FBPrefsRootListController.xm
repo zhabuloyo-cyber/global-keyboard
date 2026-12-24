@@ -85,7 +85,7 @@
     if (@available(iOS 14.0, *)) {
         self.pickMode = 3; // 图片和视频统一选择，选中什么就用什么
         PHPickerConfiguration *c = [[PHPickerConfiguration alloc] init];
-        c.filter = [PHPickerFilter any];
+        c.filter = nil; // 不过滤，随后按 public.image / public.movie 自动识别
         c.selectionLimit = 1;
         PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:c];
         p.delegate = self;
