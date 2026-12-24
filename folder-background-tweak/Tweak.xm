@@ -102,7 +102,9 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [FBCacheVideoPath(@".tmp") stringByDeletingLastPathComponent];
     for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
-        if (![name hasPrefix:@"fb_folderbg_video_"] || ![name hasSuffix:@".mp4"]) continue;
+        BOOL versioned = [name hasPrefix:@"fb_folderbg_video_"] && [name hasSuffix:@".mp4"];
+        BOOL legacy = [name isEqualToString:@"fb_folderbg_video.mp4"];
+        if (!versioned && !legacy) continue;
         NSString *path = [dir stringByAppendingPathComponent:name];
         if (![path isEqualToString:keepPath]) [fm removeItemAtPath:path error:nil];
     }

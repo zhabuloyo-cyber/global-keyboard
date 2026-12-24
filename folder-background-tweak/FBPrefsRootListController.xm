@@ -18,6 +18,13 @@
 @property (nonatomic) NSInteger pickMode; // 1=图片 2=视频
 @end
 
+@interface FBPrefsRootListController ()
+- (BOOL)applyConfig:(NSDictionary *)cfg success:(NSString *)msg;
+- (void)handleVideo:(BOOL)saved path:(NSString *)path token:(NSString *)token
+             base64:(NSString *)b64 name:(NSString *)name
+               size:(unsigned long long)size error:(NSError *)error;
+@end
+
 @implementation FBPrefsRootListController
 
 - (NSArray *)specifiers {
@@ -117,7 +124,6 @@
                 // 临时 URL 只在这个 completion 内有效，落盘必须同步完成。
                 // 每个视频使用独立文件名：即使 AVAudioSession/AVPlayer 缓存了旧 URL，
                 // 新 URL 也会强制创建新的 AVPlayerItem，不会继续播放旧视频。
-                NSFileManager *fm = [weakSelf mediaManager];
                 NSString *token = [[NSUUID UUID] UUIDString];
                 NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
                                      [NSString stringWithFormat:@"custom-%@.mp4", token]];
