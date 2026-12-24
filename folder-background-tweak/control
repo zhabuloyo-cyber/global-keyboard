@@ -1,6 +1,6 @@
 Package: com.songpihuadan.folderbg
 Name: FolderBackground
-Version: 0.0.5
+Version: 0.0.6
 Architecture: iphoneos-arm64e
 Description: 自定义文件夹背景 - 设置面板 + 图片/视频背景 + 暗化遮罩，怂皮花蛋出品
 Maintainer: 怂皮花蛋

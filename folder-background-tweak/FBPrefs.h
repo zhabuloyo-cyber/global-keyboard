@@ -94,11 +94,18 @@ static inline NSString * FBPrefsStatusText(void) {
     CGFloat dim = cfg[@"DimAlpha"] ? [cfg[@"DimAlpha"] floatValue] : 0.25f;
     NSString *mode = cfg[@"Mode"] ?: @"default";
     NSString *media = @"系统默认背景";
-    if ([mode isEqualToString:@"video"] && [cfg[@"VideoB64"] length] > 1000)
-        media = [NSString stringWithFormat:@"自定义视频 %@", cfg[@"VideoName"] ?: @""];
-    else if ([mode isEqualToString:@"image"] && [cfg[@"ImageB64"] length] > 100)
-        media = [NSString stringWithFormat:@"自定义图片 %@", cfg[@"ImageName"] ?: @"相册图片"];
+    if ([mode isEqualToString:@"video"] &&
+        ([cfg[@"VideoPath"] length] > 0 || [cfg[@"VideoB64"] length] > 1000)) {
+        NSString *name = cfg[@"VideoName"];
+        if (name.length == 0) name = [cfg[@"VideoPath"] lastPathComponent];
+        media = [NSString stringWithFormat:@"视频 · %@", name ?: @"自定义视频"];
+    } else if ([mode isEqualToString:@"image"] &&
+               ([cfg[@"ImagePath"] length] > 0 || [cfg[@"ImageB64"] length] > 100)) {
+        NSString *name = cfg[@"ImageName"];
+        if (name.length == 0) name = [cfg[@"ImagePath"] lastPathComponent];
+        media = [NSString stringWithFormat:@"图片 · %@", name ?: @"自定义图片"];
+    }
     BOOL sound = cfg[@"SoundEnabled"] ? [cfg[@"SoundEnabled"] boolValue] : NO;
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n视频声音：%@",
-            on ? @"开" : @"关", dim * 100, media, sound ? @"开" : @"关"];
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n视频声音：%@\n素材文件夹：%@",
+            on ? @"开" : @"关", dim * 100, media, sound ? @"开" : @"关", kFBMediaDir];
 }

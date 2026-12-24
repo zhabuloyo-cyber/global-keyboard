@@ -52,17 +52,17 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>选择背景素材</string>
+			<string>背景素材文件夹</string>
 			<key>footerText</key>
-			<string>图片和视频从同一入口选择，选到什么就立即用什么作为背景，不限制视频大小；素材会同步留存到 /var/mobile/Library/FolderBackground/。</string>
+			<string>自己把图片或视频移动到 /var/mobile/Library/FolderBackground/，然后打开预览面板点选，选到什么就立即用什么作为文件夹背景。支持 jpg/png/heic/gif 图片与 mp4/mov/m4v 视频，不限制大小。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>选择图片或视频</string>
+			<string>预览并选择背景</string>
 			<key>action</key>
-			<string>chooseMedia:</string>
+			<string>openPreview:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

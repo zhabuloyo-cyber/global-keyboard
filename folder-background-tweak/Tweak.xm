@@ -154,7 +154,11 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     self.enabled   = (v = FBConfigValue(cfg, file, @"Enabled"))   ? [v boolValue]   : YES;
     self.dim       = (v = FBConfigValue(cfg, file, @"DimAlpha"))  ? [v floatValue]  : 0.25f;
     self.imagePath = (v = FBConfigValue(cfg, file, @"ImagePath")) ? [v description] : kFBDefaultImage;
+    if (![self.imagePath isKindOfClass:[NSString class]] || self.imagePath.length == 0)
+        self.imagePath = kFBDefaultImage;
     self.videoPath = (v = FBConfigValue(cfg, file, @"VideoPath")) ? [v description] : nil;
+    if (![self.videoPath isKindOfClass:[NSString class]] || self.videoPath.length == 0)
+        self.videoPath = nil;
 
     // 显示模式：设置面板选什么就是什么；兼容旧的纯 base64 配置
     NSString *m = FBConfigValue(cfg, file, @"Mode");
@@ -165,19 +169,21 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     self.soundEnabled = (v = FBConfigValue(cfg, file, @"SoundEnabled")) ? [v boolValue] : NO;
     self.soundPath = (v = FBConfigValue(cfg, file, @"SoundPath")) ? [v description] : kFBDefaultSound;
 
+    // 旧版相册选择器以 base64 传图；只有当前模式为 image 时才使用，避免旧缓存盖住新选择。
     UIImage *b64img = nil;
     NSString *b64 = cfg[@"ImageB64"];
-    if ([b64 isKindOfClass:[NSString class]] && b64.length > 100) {
+    if ([self.mode isEqualToString:@"image"] && [b64 isKindOfClass:[NSString class]] && b64.length > 100) {
         NSData *imgData = [[NSData alloc] initWithBase64EncodedString:b64
                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (imgData) b64img = [UIImage imageWithData:imgData];
     }
     self.clipboardImage = b64img;
 
-    // 4) 视频 base64（设置面板通道）：按版本标识解码到独立缓存文件。
+    // 4) 视频 base64（仅兼容旧配置）：文件夹素材直接使用 VideoPath，不经过这里。
     static NSString *sFBLastVideoToken = nil;
     NSString *b64v = cfg[@"VideoB64"];
-    if ([b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
+    if ([self.mode isEqualToString:@"video"] &&
+        [b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
         NSData *vd = [[NSData alloc] initWithBase64EncodedString:b64v
                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (vd) {
