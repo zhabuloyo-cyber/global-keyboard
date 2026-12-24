@@ -217,8 +217,12 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     self.navigationItem.title = @"选择背景";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(closePanel)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+    UIBarButtonItem *folderItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"文件夹" style:UIBarButtonItemStylePlain target:self action:@selector(jumpToFolder)];
+    UIBarButtonItem *refreshItem = [[UIBarButtonItem alloc]
         initWithTitle:@"刷新" style:UIBarButtonItemStylePlain target:self action:@selector(reloadMedia)];
+    // 数组第一个显示在最右侧：文件夹 | 刷新
+    self.navigationItem.rightBarButtonItems = @[folderItem, refreshItem];
 
     _infoLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _infoLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -285,6 +289,20 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
+- (void)jumpToFolder {
+    __weak typeof(self) weakSelf = self;
+    [[UIApplication sharedApplication] openURL:FBPrefsFilzaFolderURL() options:@{} completionHandler:^(BOOL success) {
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"无法打开素材文件夹"
+                message:@"未检测到 Filza。请手动用文件管理器打开：\n/var/mobile/Library/FolderBackground/"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:ac animated:YES completion:nil];
+        });
+    }];
+}
+
 #pragma mark - 扫描文件夹
 
 - (void)reloadMedia {
@@ -298,6 +316,8 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     for (NSString *name in names) {
         if (name.length == 0 || [name hasPrefix:@"."]) continue;
         if ([name isEqualToString:@"bg.png"]) continue; // 插件内置默认背景，不当作自定义素材
+        // 跳过旧版相册选择器留下的 custom-<UUID>.* 副本
+        if ([name hasPrefix:@"custom-"] && name.length > 30) continue;
         NSString *path = [self.mediaDir stringByAppendingPathComponent:name];
         BOOL isDir = NO;
         if (![fm fileExistsAtPath:path isDirectory:&isDir] || isDir) continue;

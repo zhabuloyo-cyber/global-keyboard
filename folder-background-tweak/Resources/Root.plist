@@ -54,7 +54,7 @@
 			<key>label</key>
 			<string>背景素材文件夹</string>
 			<key>footerText</key>
-			<string>自己把图片或视频移动到 /var/mobile/Library/FolderBackground/，然后打开预览面板点选，选到什么就立即用什么作为文件夹背景。支持 jpg/png/heic/gif 图片与 mp4/mov/m4v 视频，不限制大小。</string>
+			<string>自己把图片或视频移动到 /var/mobile/Library/FolderBackground/，然后打开预览面板点选，选到什么就立即用什么作为文件夹背景。支持 jpg/png/heic/gif 图片与 mp4/mov/m4v 视频，不限制大小。点「打开素材文件夹」可直接跳转到 Filza。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -63,6 +63,14 @@
 			<string>预览并选择背景</string>
 			<key>action</key>
 			<string>openPreview:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>打开素材文件夹</string>
+			<key>action</key>
+			<string>openFolder:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

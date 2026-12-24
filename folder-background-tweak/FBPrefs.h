@@ -29,6 +29,11 @@ static NSString * const kFBVideoFile   = @"/var/mobile/Library/FolderBackground/
 static NSString * const kFBPrefix       = @"FBCFG_V1:";
 static NSString * const kFBNotifyName   = @"com.songpihuadan.folderbg.changed";
 
+// 用 Filza 打开素材文件夹（Filza 官方 URL Scheme：filza://view/<路径>）
+static inline NSURL * FBPrefsFilzaFolderURL(void) {
+    return [NSURL URLWithString:@"filza://view/var/mobile/Library/FolderBackground"];
+}
+
 // 每个进程沙盒内的缓存路径（设置面板与 SpringBoard 各有一份）
 static inline NSString * FBPrefsCachePath(void) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
