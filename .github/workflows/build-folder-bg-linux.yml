@@ -25,7 +25,11 @@ jobs:
           echo "Toolchain root:"; ls "$THEOS/toolchain"
           ls "$THEOS/toolchain/linux/iphone/bin" | head -40
           # libc++ in this toolchain expects a generated __config_site header.
-          touch "$THEOS/toolchain/linux/iphone/include/c++/v1/__config_site"
+          cat > "$THEOS/toolchain/linux/iphone/include/c++/v1/__config_site" <<'EOF'
+          #ifndef _LIBCPP_HARDENING_MODE_DEFAULT
+          #define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+          #endif
+          EOF
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
           cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk iPhoneOS14.5.sdk
           mkdir -p "$THEOS/sdks"
