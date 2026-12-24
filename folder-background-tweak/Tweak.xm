@@ -23,6 +23,7 @@
 
 static NSString * const kFBPrefix       = @"FBCFG_V1:";
 static NSString * const kFBNotifyName   = @"com.songpihuadan.folderbg.changed";
+static NSString * const kFBReadyNotify  = @"com.songpihuadan.folderbg.media.ready";
 static NSString * const kFBPlistPath    = @"/var/mobile/Library/Preferences/com.songpihuadan.folderbg.plist";
 static NSString * const kFBDefaultImage = @"/var/mobile/Library/FolderBackground/bg.png";
 static NSString * const kFBDefaultSound = @"/var/mobile/Library/FolderBackground/open.wav";
@@ -516,12 +517,15 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 %ctor {
     FBLog(@"loaded");
     [FBState shared];
-    int token = 0;
-    notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {
+    int token = 0, readyToken = 0;
+    void (^reloadConfig)(int) = ^(int state) {
         FBLog(@"config changed");
         FBState *st = [FBState shared];
         [st reload];
         st.player.muted = !st.soundEnabled;  // 声音开关即时生效
         FBRefreshVisible();
-    });
+    };
+    notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), reloadConfig);
+    // 素材属主由 root 守护进程修复后再刷新一次，确保 SpringBoard 能读到新文件。
+    notify_register_dispatch([kFBReadyNotify UTF8String], &readyToken, dispatch_get_main_queue(), reloadConfig);
 }
