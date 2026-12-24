@@ -316,8 +316,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     for (NSString *name in names) {
         if (name.length == 0 || [name hasPrefix:@"."]) continue;
         if ([name isEqualToString:@"bg.png"]) continue; // 插件内置默认背景，不当作自定义素材
-        // 跳过旧版相册选择器留下的 custom-<UUID>.* 副本
-        if ([name hasPrefix:@"custom-"] && name.length > 30) continue;
         NSString *path = [self.mediaDir stringByAppendingPathComponent:name];
         BOOL isDir = NO;
         if (![fm fileExistsAtPath:path isDirectory:&isDir] || isDir) continue;
