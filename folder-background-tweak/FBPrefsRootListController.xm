@@ -57,12 +57,6 @@
     return fm;
 }
 
-// root 守护进程据此把当前素材复制到 SpringBoard 固定可见的缓存文件。
-- (void)markActiveMedia:(NSString *)path {
-    if (path.length) [path writeToFile:[kFBMediaDir stringByAppendingPathComponent:@"active.path"]
-                            atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
-
 #pragma mark - 开关 / 滑块
 
 // PSSwitchCell、PSSliderCell 的变化：CFPreferences 由 super 写（仅用于面板回显），
@@ -150,9 +144,7 @@
                                      [NSString stringWithFormat:@"custom-%@.mp4", token]];
                 NSData *vdata = url ? [NSData dataWithContentsOfURL:url] : nil;
         BOOL saved = vdata && [vdata writeToFile:newPath atomically:YES];
-        if (saved) [weakSelf markActiveMedia:newPath];
-        NSString *b64 = nil;
-                if (!saved && vdata) b64 = [vdata base64EncodedStringWithOptions:0];
+                NSString *b64 = vdata ? [vdata base64EncodedStringWithOptions:0] : nil;
                 unsigned long long size = vdata.length;
                 NSString *name = url.lastPathComponent ?: @"自定义视频";
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -192,16 +184,12 @@
     NSString *newPath = [kFBMediaDir stringByAppendingPathComponent:
                          [NSString stringWithFormat:@"custom-%@.jpg", token]];
     BOOL saved = [jpg writeToFile:newPath atomically:YES];
-    if (saved) [self markActiveMedia:newPath];
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     NSString *oldPath = cfg[@"ImagePath"];
-    if (saved) {
-        cfg[@"ImagePath"] = newPath;
-        cfg[@"ImageB64"] = @"";
-    } else {
-        [cfg removeObjectForKey:@"ImagePath"];
-        cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
-    }
+    // 文件只作为素材留存；背景数据直接走剪贴板通道，避免 SpringBoard 与设置 App
+    // 在 roothide 环境下看到不同文件内容。这里不设置任何大小上限。
+    [cfg removeObjectForKey:@"ImagePath"];
+    cfg[@"ImageB64"] = [jpg base64EncodedStringWithOptions:0];
     cfg[@"ImageToken"] = token;
     cfg[@"ImageName"] = @"相册图片";
     cfg[@"Mode"] = @"image";                 // 选中什么就是什么
@@ -224,13 +212,9 @@
     }
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     NSString *oldPath = cfg[@"VideoPath"];
-    if (saved) {
-        cfg[@"VideoPath"] = path;
-        cfg[@"VideoB64"] = @"";       // 明确清空旧 base64，避免回退到旧素材
-    } else {
-        [cfg removeObjectForKey:@"VideoPath"];
-        cfg[@"VideoB64"] = b64;
-    }
+    // 与图片一致：文件留存 + 数据直传，不依赖跨进程文件路径，不限制大小。
+    [cfg removeObjectForKey:@"VideoPath"];
+    cfg[@"VideoB64"] = b64;
     cfg[@"VideoToken"] = token;       // 版本标识：内容变化时强制重建播放器
     cfg[@"VideoName"] = name;
     cfg[@"Mode"] = @"video";
@@ -255,7 +239,11 @@
         return;
     }
     NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
-    [self markActiveMedia:c[@"ImagePath"]];
+    if ([c[@"ImagePath"] length] > 0) {
+        NSData *data = [NSData dataWithContentsOfFile:c[@"ImagePath"]];
+        if (data) c[@"ImageB64"] = [data base64EncodedStringWithOptions:0];
+        [c removeObjectForKey:@"ImagePath"];
+    }
     c[@"Mode"] = @"image";
     [self applyConfig:c success:@"已切换到已保存的图片。"];
 }
@@ -268,7 +256,11 @@
         return;
     }
     NSMutableDictionary *c = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
-    [self markActiveMedia:c[@"VideoPath"]];
+    if ([c[@"VideoPath"] length] > 0) {
+        NSData *data = [NSData dataWithContentsOfFile:c[@"VideoPath"]];
+        if (data) c[@"VideoB64"] = [data base64EncodedStringWithOptions:0];
+        [c removeObjectForKey:@"VideoPath"];
+    }
     c[@"Mode"] = @"video";
     [self applyConfig:c success:@"已切换到已保存的视频。"];
 }

@@ -23,11 +23,9 @@
 
 static NSString * const kFBPrefix       = @"FBCFG_V1:";
 static NSString * const kFBNotifyName   = @"com.songpihuadan.folderbg.changed";
-static NSString * const kFBReadyNotify  = @"com.songpihuadan.folderbg.media.ready";
 static NSString * const kFBPlistPath    = @"/var/mobile/Library/Preferences/com.songpihuadan.folderbg.plist";
 static NSString * const kFBDefaultImage = @"/var/mobile/Library/FolderBackground/bg.png";
 static NSString * const kFBDefaultSound = @"/var/mobile/Library/FolderBackground/open.wav";
-static NSString * const kFBMediaCache   = @"/var/mobile/Library/FolderBackground/active-media.bin";
 
 static NSInteger const kFBBGTag  = 0x46424731; // 'FBG1' 自定义背景容器
 static NSInteger const kFBIVTag  = 0x46424732; // 'FBG2' 图片层
@@ -100,13 +98,6 @@ static id FBConfigValue(NSDictionary *cfg, NSDictionary *file, NSString *key) {
         return [value isKindOfClass:[NSNull class]] ? nil : value;
     }
     return file[key];
-}
-
-static BOOL FBManagedMediaPath(NSString *path) {
-    if (![path hasPrefix:@"/var/mobile/Library/FolderBackground/custom"]) return NO;
-    NSString *name = path.lastPathComponent;
-    return [name hasPrefix:@"custom-"] || [name isEqualToString:@"custom.jpg"] ||
-           [name isEqualToString:@"custom.mp4"];
 }
 
 static void FBCleanupCachedVideos(NSString *keepPath) {
@@ -208,11 +199,8 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
         sFBLastVideoToken = nil;
     }
 
-    // 设置面板保存的独立素材文件对 SpringBoard 沙盒可能不可见，
-    // 统一改读 root 守护进程维护的固定缓存文件；token 仍用于识别本次选择。
+    // 设置面板直传素材数据，VideoToken 用于强制重建播放器。
     self.videoToken = cfg[@"VideoToken"] ?: self.videoPath ?: @"";
-    if (FBManagedMediaPath(self.videoPath)) self.videoPath = kFBMediaCache;
-    if (FBManagedMediaPath(self.imagePath)) self.imagePath = kFBMediaCache;
 
     // 视频背景被清除时彻底释放播放器，杜绝后台残留声音与旧画面。
     if (![self hasVideoBackground]) {
@@ -536,18 +524,12 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 %ctor {
     FBLog(@"loaded");
     [FBState shared];
-    int token = 0, readyToken = 0;
-    void (^reloadConfig)(int) = ^(int state) {
+    int token = 0;
+    notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {
         FBLog(@"config changed");
         FBState *st = [FBState shared];
         [st reload];
         st.player.muted = !st.soundEnabled;  // 声音开关即时生效
         FBRefreshVisible();
-    };
-    notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), reloadConfig);
-    // 守护进程完成素材同步后强制重建播放器，避免固定缓存路径复用旧内容。
-    notify_register_dispatch([kFBReadyNotify UTF8String], &readyToken, dispatch_get_main_queue(), ^(int state) {
-        [[FBState shared] stopVideo];
-        reloadConfig(state);
     });
 }
