@@ -68,6 +68,10 @@ static UIImage * FBImageThumbnail(UIImage *src) {
 }
 
 // 返回视频缩略图，并通过 duration 带回时长（秒）
+// AVAsset.duration 在 iOS 16 SDK 标记为弃用，但当前最低部署版本是 iOS 12，
+// 这里在后台线程同步取帧，局部屏蔽弃用警告即可。
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
     if (!asset) return nil;
@@ -87,6 +91,7 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     if (cg) CGImageRelease(cg);
     return img;
 }
+#pragma clang diagnostic pop
 
 #pragma mark - 素材卡片
 
@@ -96,7 +101,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *badgeLabel;
 @property (nonatomic, strong) UILabel *checkLabel;
-@property (nonatomic, strong) UIActivityIndicatorView *spinner;
 - (void)configureWithItem:(FBMediaItem *)item selected:(BOOL)selected;
 @end
 
@@ -144,11 +148,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         _checkLabel.layer.cornerRadius = 13;
         _checkLabel.layer.masksToBounds = YES;
         [self.contentView addSubview:_checkLabel];
-
-        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-        _spinner.color = [UIColor grayColor];
-        _spinner.hidesWhenStopped = YES;
-        [self.contentView addSubview:_spinner];
     }
     return self;
 }
@@ -159,7 +158,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     self.badgeLabel.text = nil;
     self.nameLabel.text = nil;
     self.checkLabel.hidden = YES;
-    [self.spinner stopAnimating];
 }
 
 - (void)layoutSubviews {
@@ -176,8 +174,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     CGFloat badgeW = MIN(w - 20, MAX(46.0f, badgeSize.width + 16.0f));
     self.badgeLabel.frame = CGRectMake(w - badgeW - 8, 8, badgeW, badgeH);
     self.checkLabel.frame = CGRectMake(8, 8, 26, 26);
-    self.spinner.center = CGPointMake(self.thumbView.bounds.size.width / 2.0,
-                                      self.thumbView.bounds.size.height / 2.0);
 }
 
 - (void)configureWithItem:(FBMediaItem *)item selected:(BOOL)selected {
@@ -187,11 +183,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     self.checkLabel.hidden = !selected;
     self.contentView.layer.borderWidth = selected ? 3.0f : 0.0f;
     self.contentView.layer.borderColor = [UIColor colorWithRed:0.16 green:0.74 blue:0.36 alpha:1.0].CGColor;
-    if (item.thumbnail || !item.loading) {
-        [self.spinner stopAnimating];
-    } else {
-        [self.spinner startAnimating];
-    }
     [self setNeedsLayout];
 }
 
