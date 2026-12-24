@@ -21,7 +21,7 @@ jobs:
           export THEOS="$HOME/theos"
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
           mkdir -p "$THEOS/toolchain"
-          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/download/main-update_3-eabca92/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/download/main-ca1f250/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
           echo "Toolchain root:"; ls "$THEOS/toolchain"
           ls "$THEOS/toolchain/linux/iphone/bin" | head -40
           # libc++ in this toolchain expects a generated __config_site header.
