@@ -16,7 +16,7 @@
 
 // 让本插件设置页每一行的图标固定显示在左侧，文字/滑块自动右移。
 // 用关联对象标记只处理本插件注入的图标，避免影响系统设置其它页面。
-static const char kFBInjectedIconKey;
+static const char kFBInjectedIconKey = 'F';
 
 @interface PSTableCell (FBIconLayout)
 - (BOOL)fb_hasInjectedIcon;
