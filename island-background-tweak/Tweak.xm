@@ -844,9 +844,11 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                     // 落在左侧且够大；任何候选尺寸不得超过半个岛宽，避免压掉整个内容区。
                     BOOL leftSide = (r.origin.x <= cw * 0.75 && r.origin.x >= -cw * 0.6);
                     BOOL saneSize = (r.size.width <= 200 && r.size.height <= 200);
+                    // 展开态大封面常挂在 container 之外的兄弟分支（inside=NO），
+                    // 旧版对裸 UIImageView 额外要求 inside，导致大封面漏压、系统封面残留。
                     BOOL hide = leftSide && saneSize &&
                                 ((score >= 2) || (score == 1 && area >= 100) ||
-                                 (isSquareImage && inside && area >= 400));
+                                 (isSquareImage && area >= 400));
                     [out addObject:@{@"v": v, @"r": [NSValue valueWithCGRect:r],
                                      @"score": @(score), @"inside": @(inside),
                                      @"hide": @(hide), @"area": @(area)}];
@@ -873,15 +875,20 @@ static NSArray<NSDictionary *> * DIFindAlbumViews(UIView *container) {
         [seen addObject:k];
         [uniq addObject:info];
     }
-    // 排序：容器内 > score 高 > 面积大 > 靠左。第一个就是逐帧层的定位基准。
+    // 排序：左侧封面区 > 面积大 > 语义分数 > 容器内 > 靠左。
+    // 旧版把 inside 放第一位，展开态真正的大封面挂在 container 之外的兄弟分支
+    // （inside=NO），永远被紧凑态的小 portal 挤掉，逐帧图只能缩在 26x22 的小角落。
+    CGFloat cw = container.bounds.size.width;
     [uniq sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        BOOL ia = [a[@"inside"] boolValue], ib = [b[@"inside"] boolValue];
-        if (ia != ib) return ia ? NSOrderedAscending : NSOrderedDescending;
-        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
-        if (sa != sb) return (sa > sb) ? NSOrderedAscending : NSOrderedDescending;
+        CGFloat xa = CGRectGetMinX([a[@"r"] CGRectValue]), xb = CGRectGetMinX([b[@"r"] CGRectValue]);
+        BOOL la = (xa <= cw * 0.55), lb = (xb <= cw * 0.55);
+        if (la != lb) return la ? NSOrderedAscending : NSOrderedDescending;
         CGFloat aa = [a[@"area"] floatValue], ab = [b[@"area"] floatValue];
         if (fabs(aa - ab) > 1.0) return (aa > ab) ? NSOrderedAscending : NSOrderedDescending;
-        CGFloat xa = CGRectGetMinX([a[@"r"] CGRectValue]), xb = CGRectGetMinX([b[@"r"] CGRectValue]);
+        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
+        if (sa != sb) return (sa > sb) ? NSOrderedAscending : NSOrderedDescending;
+        BOOL ia = [a[@"inside"] boolValue], ib = [b[@"inside"] boolValue];
+        if (ia != ib) return ia ? NSOrderedAscending : NSOrderedDescending;
         return (xa < xb) ? NSOrderedAscending : NSOrderedDescending;
     }];
     return uniq;
