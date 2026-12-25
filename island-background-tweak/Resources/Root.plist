@@ -44,7 +44,7 @@
 			<key>key</key>
 			<string>DimAlpha</string>
 			<key>min</key>
-			<real>0</real>
+			<real>0.0</real>
 			<key>max</key>
 			<real>0.9</real>
 			<key>label</key>
@@ -84,15 +84,15 @@
 			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
-			<real>12</real>
+			<real>12.0</real>
 			<key>defaults</key>
 			<string>com.songpihuadan.islandbg.prefs</string>
 			<key>key</key>
 			<string>FrameFPSCompact</string>
 			<key>min</key>
-			<real>5</real>
+			<real>5.0</real>
 			<key>max</key>
-			<real>30</real>
+			<real>30.0</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
 		</dict>
@@ -160,17 +160,65 @@
 			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
-			<real>12</real>
+			<real>12.0</real>
 			<key>defaults</key>
 			<string>com.songpihuadan.islandbg.prefs</string>
 			<key>key</key>
 			<string>FrameFPSExpanded</string>
 			<key>min</key>
-			<real>5</real>
+			<real>5.0</real>
 			<key>max</key>
-			<real>30</real>
+			<real>30.0</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandScale</string>
+			<key>min</key>
+			<real>0.5</real>
+			<key>max</key>
+			<real>4.0</real>
+			<key>label</key>
+			<string>逐帧图大小</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandOffsetX</string>
+			<key>min</key>
+			<real>-160.0</real>
+			<key>max</key>
+			<real>160.0</real>
+			<key>label</key>
+			<string>逐帧图水平偏移</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandOffsetY</string>
+			<key>min</key>
+			<real>-160.0</real>
+			<key>max</key>
+			<real>160.0</real>
+			<key>label</key>
+			<string>逐帧图垂直偏移</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -225,7 +273,5 @@
 			<string>关闭后保留系统挖孔黑边</string>
 		</dict>
 	</array>
-	<key>title</key>
-	<string></string>
 </dict>
 </plist>

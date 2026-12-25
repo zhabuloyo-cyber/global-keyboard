@@ -215,6 +215,11 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) NSInteger frameFPSExpanded;
 @property (nonatomic, copy) NSString *frameGroupCompact;    // 子文件夹（组）名
 @property (nonatomic, copy) NSString *frameGroupExpanded;
+// 展开岛逐帧图位置微调：跨进程场景封面在 SpringBoard 侧没有可定位的 layer，
+// 由用户在设置面板目视对齐（倍率 / 水平偏移 / 垂直偏移）。
+@property (nonatomic) CGFloat frameExpandScale;
+@property (nonatomic) CGFloat frameExpandOffsetX;
+@property (nonatomic) CGFloat frameExpandOffsetY;
 @property (nonatomic, strong) DIIslandConfig *compact;
 @property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
@@ -334,6 +339,13 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameGroupCompact = [v isKindOfClass:[NSString class]] ? v : nil;
     v = DIConfigValue(cfg, file, @"FrameGroupExpanded");
     self.frameGroupExpanded = [v isKindOfClass:[NSString class]] ? v : nil;
+    // 展开岛逐帧图微调：默认 1 倍、不偏移（与紧凑态封面定位一致）
+    v = DIConfigValue(cfg, file, @"FrameExpandScale");
+    self.frameExpandScale = v ? MIN(4.0, MAX(0.5, [v floatValue])) : 1.0f;
+    v = DIConfigValue(cfg, file, @"FrameExpandOffsetX");
+    self.frameExpandOffsetX = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
+    v = DIConfigValue(cfg, file, @"FrameExpandOffsetY");
+    self.frameExpandOffsetY = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
 
     // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
     NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
@@ -990,27 +1002,26 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
                    r.origin.x + r.size.width <= container.bounds.size.width + 2 &&
                    r.origin.y + r.size.height <= container.bounds.size.height + 2);
     // 展开岛实测（container 407x196）：UIView 层级里只有 26x22 的紧凑态小 portal，
-    // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，真正的展开态封面由
-    // _UIScenePresentationView 的跨进程 layer 渲染，压 UIView.alpha 根本碰不到它。
-    // 因此展开态改为「覆盖式」：以封面中心为准放大到展开态封面区，并用不透明底
-    // 盖住底层跨进程封面，让逐帧图真正代替专辑图。紧凑态行为完全不变。
+    // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，展开态封面由
+    // _UIScenePresentationView → _UIContextLayerHostView 的 CALayerHost 整块跨进程渲染，
+    // SpringBoard 侧既压不到、也拿不到封面子 layer 的坐标。
+    // 因此不再猜测位置/尺寸，改为由设置面板的三个参数目视对齐：
+    // 以封面中心为准按 FrameExpandScale 缩放，再按 FrameExpandOffsetX/Y 平移。
     if (cur == DIIslandExpanded && valid) {
-        CGFloat ch = container.bounds.size.height;
         CGFloat base = MAX(r.size.width, r.size.height);
-        CGFloat side = MIN(MAX(base * 1.9f, ch * 0.28f), ch * 0.5f);
-        CGPoint c = CGPointMake(r.origin.x + r.size.width / 2.0f,
-                                r.origin.y + r.size.height / 2.0f);
+        CGFloat side = MIN(240.0f, MAX(8.0f, base * st.frameExpandScale));
+        CGPoint c = CGPointMake(r.origin.x + r.size.width / 2.0f + st.frameExpandOffsetX,
+                                r.origin.y + r.size.height / 2.0f + st.frameExpandOffsetY);
         r = CGRectMake(c.x - side / 2.0f, c.y - side / 2.0f, side, side);
         inside = NO;
     }
     anim.frame = r;
     anim.hidden = NO;
-    anim.opaque = (cur == DIIslandExpanded);
-    anim.backgroundColor = (cur == DIIslandExpanded) ? [UIColor blackColor] : [UIColor clearColor];
+    anim.opaque = NO;
+    anim.backgroundColor = [UIColor clearColor];   // 不加黑底：逐帧 PNG 自身不透明即可盖住封面
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
     CGFloat cr = (inside && album) ? album.layer.cornerRadius : 0;
-    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) *
-                              ((cur == DIIslandExpanded) ? 0.12f : 0.22f);
+    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
     NSString *sig = DIFrameSignatureCached(dir);
     clip.fps = fps;

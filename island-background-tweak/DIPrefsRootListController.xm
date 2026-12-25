@@ -223,7 +223,9 @@ static UIImage * DIRowIcon(NSString *name) {
     if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
         [key isEqualToString:@"HideCurtain"] ||
         [key isEqualToString:@"FrameEnabledCompact"] || [key isEqualToString:@"FrameEnabledExpanded"] ||
-        [key isEqualToString:@"FrameFPSCompact"] || [key isEqualToString:@"FrameFPSExpanded"]) {
+        [key isEqualToString:@"FrameFPSCompact"] || [key isEqualToString:@"FrameFPSExpanded"] ||
+        [key isEqualToString:@"FrameExpandScale"] || [key isEqualToString:@"FrameExpandOffsetX"] ||
+        [key isEqualToString:@"FrameExpandOffsetY"]) {
         NSMutableDictionary *cfg = DIPrefsMutableConfig();
         cfg[key] = value;
         DIPrefsWriteConfig(cfg);

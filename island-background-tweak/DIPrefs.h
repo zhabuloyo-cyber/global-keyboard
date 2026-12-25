@@ -75,6 +75,9 @@ static inline NSMutableDictionary * DIPrefsMutableConfig(void) {
     NSMutableDictionary *cfg = c ? [c mutableCopy] : [NSMutableDictionary dictionary];
     if (!cfg[@"Enabled"])   cfg[@"Enabled"] = @YES;
     if (!cfg[@"DimAlpha"])  cfg[@"DimAlpha"] = @0.25;
+    if (!cfg[@"FrameExpandScale"])   cfg[@"FrameExpandScale"] = @1.0;
+    if (!cfg[@"FrameExpandOffsetX"]) cfg[@"FrameExpandOffsetX"] = @0.0;
+    if (!cfg[@"FrameExpandOffsetY"]) cfg[@"FrameExpandOffsetY"] = @0.0;
     return cfg;
 }
 
