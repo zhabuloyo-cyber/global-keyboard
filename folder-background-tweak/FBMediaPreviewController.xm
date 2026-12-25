@@ -507,7 +507,8 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 
 - (void)openPhotoPicker {
     PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
-    config.filter = [PHPickerFilter anyOfFilters:@[PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter]];
+    // SDK 14.5 无 anyOfFilters:；不过滤，回调里只接受图片/视频，兼容 iOS 14~16
+    config.filter = nil;
     config.selectionLimit = 1;
     PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
     picker.delegate = self;
@@ -524,6 +525,11 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     BOOL movie = [provider hasItemConformingToTypeIdentifier:@"public.movie"];
     BOOL av = !movie && [provider hasItemConformingToTypeIdentifier:@"public.audiovisual-content"];
     BOOL isVideo = movie || av;
+    BOOL image = !isVideo && [provider hasItemConformingToTypeIdentifier:@"public.image"];
+    if (!isVideo && !image) {
+        [self showAlbumMessage:@"仅支持选择图片或视频。" title:@"不支持的类型"];
+        return;
+    }
     NSString *type = movie ? @"public.movie" : (av ? @"public.audiovisual-content" : @"public.image");
 
     [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL * _Nullable url, NSError * _Nullable error) {
