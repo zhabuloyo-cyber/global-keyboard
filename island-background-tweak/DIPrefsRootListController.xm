@@ -220,7 +220,7 @@ static UIImage * DIRowIcon(NSString *name) {
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key = [specifier propertyForKey:@"key"];
-    if ([key isEqualToString:@"Enabled"] ||
+    if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
         [key isEqualToString:@"HideCurtain"] ||
         [key isEqualToString:@"FrameEnabledCompact"] || [key isEqualToString:@"FrameEnabledExpanded"] ||
         [key isEqualToString:@"FrameFPSCompact"] || [key isEqualToString:@"FrameFPSExpanded"]) {

@@ -37,6 +37,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
+#include <math.h>
 
 #define DILog(fmt, ...) NSLog((@"[怂皮花蛋/IslandBG] " fmt), ##__VA_ARGS__)
 
@@ -103,9 +104,31 @@ static CGFloat DIExpandedMinWidth(void) {
 @interface SBSystemApertureContainerView : UIView @end
 @interface SBSystemApertureViewController : UIViewController @end
 @interface _SBSystemApertureMagiciansCurtainView : UIView @end
+@interface SBSystemApertureLongPressGestureRecognizer : UIGestureRecognizer @end
+@interface SBSystemApertureResizeGestureRecognizer : UIGestureRecognizer @end
 
 static DIIslandKind DIKindForWidth(CGFloat w) {
     return (w >= DIExpandedMinWidth()) ? DIIslandExpanded : DIIslandCompact;
+}
+
+// 用户长按展开时，系统可能用 transform / contentView 展开而不是改 container.bounds，
+// 于是额外引入「长按/拖拽手势处于激活态」作为展开信号，避免展开岛配置永远不生效。
+static BOOL sDIUserExpanded = NO;
+
+static CGFloat DIVisibleWidth(UIView *v) {
+    CGFloat w = v.bounds.size.width;
+    CGFloat lw = v.layer.frame.size.width;      // 已含 transform 的可见尺寸
+    if (lw > w) w = lw;
+    CGAffineTransform t = v.transform;
+    if (!CGAffineTransformIsIdentity(t)) {
+        CGFloat scaled = v.bounds.size.width * sqrt(t.a * t.a + t.c * t.c);
+        if (scaled > w) w = scaled;
+    }
+    return w;
+}
+static DIIslandKind DIKindForContainer(UIView *container) {
+    if (sDIUserExpanded) return DIIslandExpanded;
+    return DIKindForWidth(DIVisibleWidth(container));
 }
 static NSString * DISuffix(DIIslandKind kind) {
     return (kind == DIIslandExpanded) ? @"Expanded" : @"Compact";
@@ -672,27 +695,36 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
 @end
 
 // 运行时自适应定位专辑封面：不硬编码坐标，系统布局变化时重新查找。
-// 优先 SBSystemApertureSceneElementAccessoryPortalView（22x22 的 CAPortalLayer 封面），
-// 找不到时退化为类名含 Accessory 的小视图中最左侧的一个。
-static UIView * DIFindAlbumView(UIView *container) {
+// 紧凑态封面是 22x22/26x22 的 CAPortalLayer portal 视图；长按展开的大岛里
+// 封面层级更深、尺寸更大，所以放宽深度与尺寸上限，并逐级向上扩大搜索根。
+// 匹配：portal 类 > 类名含 Accessory > 类名含 Artwork/Album/Cover/Media/NowPlaying。
+static UIView * DIFindAlbumViewIn(UIView *root, UIView *container) {
     static Class portalCls = Nil;
     if (!portalCls) portalCls = NSClassFromString(@"SBSystemApertureSceneElementAccessoryPortalView");
     UIView *best = nil;
     CGFloat bestX = CGFLOAT_MAX;
     NSInteger bestScore = 0;
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:container];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:@[root, @0]];
     NSInteger guard = 0;
-    while (stack.count && guard++ < 600) {
-        UIView *v = [stack lastObject];
+    while (stack.count && guard++ < 2500) {
+        NSArray *item = [stack lastObject];
         [stack removeLastObject];
+        UIView *v = item[0];
+        NSInteger depth = [item[1] integerValue];
+        if (depth > 10) continue;
         NSString *cn = NSStringFromClass([v class]);
         BOOL isPortal = portalCls && [v isKindOfClass:portalCls];
         BOOL isAccessory = [cn rangeOfString:@"Accessory" options:NSCaseInsensitiveSearch].location != NSNotFound;
-        if (isPortal || isAccessory) {
+        BOOL isArtwork = ([cn rangeOfString:@"Artwork" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                         ([cn rangeOfString:@"Album" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                         ([cn rangeOfString:@"Cover" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                         ([cn rangeOfString:@"NowPlaying" options:NSCaseInsensitiveSearch].location != NSNotFound);
+        if (isPortal || isAccessory || isArtwork) {
             CGSize s = v.bounds.size;
-            if (s.width > 4 && s.height > 4 && s.width < 90 && s.height < 90) {
+            if (s.width > 4 && s.height > 4 && s.width < 220 && s.height < 220 &&
+                ![v isHidden] && v.alpha > 0.01) {
                 CGRect r = [v convertRect:v.bounds toView:container];
-                NSInteger score = isPortal ? 2 : 1;
+                NSInteger score = isPortal ? 3 : (isAccessory ? 2 : 1);
                 if (score > bestScore || (score == bestScore && r.origin.x < bestX)) {
                     bestScore = score;
                     bestX = r.origin.x;
@@ -700,9 +732,29 @@ static UIView * DIFindAlbumView(UIView *container) {
                 }
             }
         }
-        for (UIView *sub in v.subviews) [stack addObject:sub];
+        for (UIView *sub in v.subviews) [stack addObject:@[sub, @(depth + 1)]];
     }
     return best;
+}
+static UIView * DIFindAlbumView(UIView *container) {
+    UIView *v = DIFindAlbumViewIn(container, container);
+    if (v) return v;
+    // 展开态内容可能挂在 container 之外的兄弟分支，逐级向上扩大搜索范围
+    UIView *p = container.superview;
+    NSInteger guard = 0;
+    while (p && guard++ < 4) {
+        v = DIFindAlbumViewIn(p, container);
+        if (v) return v;
+        p = p.superview;
+    }
+    return nil;
+}
+
+// 找不到系统封面时的兜底位置：岛左侧的封面区域（实测紧凑态 8,15.33,26,22）。
+static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
+    CGSize cs = container.bounds.size;
+    CGFloat side = MIN(MAX(18.0f, cs.height * 0.42f), (cur == DIIslandExpanded) ? 64.0f : 32.0f);
+    return CGRectMake(8.0f, (cs.height - side) / 2.0f, side, side);
 }
 
 static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
@@ -715,8 +767,13 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     UIView *anim = [container viewWithTag:kDIFrameTag];
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
     UIView *album = enabled ? DIFindAlbumView(container) : nil;
+    // 展开动画期间系统可能暂时把封面移出层级；沿用上一次的封面，避免逐帧图闪没。
+    if (!album && clip && clip.albumView && clip.albumView.superview &&
+        clip.albumView.bounds.size.width > 4 && ![clip.albumView isHidden]) {
+        album = clip.albumView;
+    }
 
-    if (!enabled || !album) {
+    if (!enabled) {
         if (clip) { [clip stop]; [clip restoreAlbum]; }
         if (anim) anim.hidden = YES;   // 保留视图，避免反复创建
         return;
@@ -736,14 +793,19 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         DILog(@"frame animator attached (%@) to %@", sfx, [container class]);
     }
     if (clip.albumView && clip.albumView != album) [clip restoreAlbum];
-    clip.albumView = album;
-    if (!clip.albumHidden) { clip.savedAlpha = album.alpha; clip.albumHidden = YES; }
-    album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次布局都压住
+    if (album) {
+        clip.albumView = album;
+        if (!clip.albumHidden) { clip.savedAlpha = album.alpha; clip.albumHidden = YES; }
+        album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次布局都压住
+    }
 
-    CGRect r = [album convertRect:album.bounds toView:container];
+    // 找不到封面时仍显示逐帧图（岛左侧封面区），展开态才不会出现「完全没效果」。
+    CGRect r = album ? [album convertRect:album.bounds toView:container]
+                     : DIFallbackAlbumFrame(container, cur);
     anim.frame = r;
     anim.hidden = NO;
-    CGFloat cr = album.layer.cornerRadius;
+    [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
+    CGFloat cr = album ? album.layer.cornerRadius : 0;
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
     NSString *sig = DIFrameSignature(dir);
@@ -791,12 +853,13 @@ static void DIAttachBackground(UIView *container) {
     // >258pt（407.33 长按大岛）= 展开岛。
     // 关键：两层背景常驻，各自持有独立播放器；形态变化只切 hidden + play/pause，
     // 不需要在岛布局动画里重建播放器，也不会出现两层共用同一个视频。
-    DIIslandKind cur = DIKindForWidth(container.bounds.size.width);
+    DIIslandKind cur = DIKindForContainer(container);
     static DIIslandKind sDILastLoggedKind = (DIIslandKind)-1;
     if (cur != sDILastLoggedKind) {
         sDILastLoggedKind = cur;
-        DILog(@"island kind -> %@ (w=%.2f, cutoff=%.2f)",
-              DISuffix(cur), container.bounds.size.width, DIExpandedMinWidth());
+        DILog(@"island kind -> %@ (w=%.2f, visible=%.2f, cutoff=%.2f, gesture=%d)",
+              DISuffix(cur), container.bounds.size.width, DIVisibleWidth(container),
+              DIExpandedMinWidth(), sDIUserExpanded);
     }
     BOOL any = st.enabled && [st hasAnyBackground];
     for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
@@ -939,6 +1002,46 @@ static void DIKeepAliveTick(void) {
     if (self.hidden != hide) self.hidden = hide;
 }
 
+%end
+
+// 长按 / 拖拽展开手势：作为「展开岛」形态的额外信号。
+// 只置标志、异步刷新，绝不在系统布局动画里同步重建播放器。
+%hook SBSystemApertureLongPressGestureRecognizer
+- (void)setState:(UIGestureRecognizerState)state {
+    %orig;
+    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) {
+        if (!sDIUserExpanded) {
+            sDIUserExpanded = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
+        }
+    } else if (state == UIGestureRecognizerStateEnded || state == UIGestureRecognizerStateCancelled ||
+               state == UIGestureRecognizerStateFailed) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            sDIUserExpanded = NO;
+            DIRefreshVisible();
+        });
+    }
+}
+%end
+
+%hook SBSystemApertureResizeGestureRecognizer
+- (void)setState:(UIGestureRecognizerState)state {
+    %orig;
+    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) {
+        if (!sDIUserExpanded) {
+            sDIUserExpanded = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
+        }
+    } else if (state == UIGestureRecognizerStateEnded || state == UIGestureRecognizerStateCancelled ||
+               state == UIGestureRecognizerStateFailed) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            sDIUserExpanded = NO;
+            DIRefreshVisible();
+        });
+    }
+}
 %end
 
 %ctor {
