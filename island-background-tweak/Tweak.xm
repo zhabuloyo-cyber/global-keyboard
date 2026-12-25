@@ -1585,20 +1585,20 @@ static void DIRemoteSetup(void) {
 %group DIRemoteUI
 
 %hook MRUNowPlayingArtworkView
-- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
-- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach(self); }
+- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
+- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
 %end
 
 %hook MRUArtworkView
-- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
-- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach(self); }
+- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
+- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
 %end
 
 %hook MRUActivityNowPlayingView
-- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
+- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
 %end
 
 %end   // DIRemoteUI
