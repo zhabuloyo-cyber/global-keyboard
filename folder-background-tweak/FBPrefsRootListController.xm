@@ -14,9 +14,6 @@
 #import "FBPrefs.h"
 #import "FBMediaPreviewController.h"
 
-@interface PSTableCell : UITableViewCell
-@end
-
 // 让设置页每一行的图标固定显示在左侧，文字自动右移，避免被 PSTableCell 默认布局覆盖。
 @interface PSTableCell (FBIconLayout)
 - (void)fb_layoutSubviewsWithIcon;
@@ -63,6 +60,9 @@
 }
 @end
 
+@interface FBPrefsRootListController : PSListController
+@end
+
 static UIImage * FBRowIcon(NSString *name) {
     if (name.length == 0) return nil;
     NSBundle *bundle = [NSBundle bundleForClass:[FBPrefsRootListController class]];
@@ -70,9 +70,6 @@ static UIImage * FBRowIcon(NSString *name) {
     if (!img) img = [UIImage imageNamed:name];
     return img;
 }
-
-@interface FBPrefsRootListController : PSListController
-@end
 
 @implementation FBPrefsRootListController
 
