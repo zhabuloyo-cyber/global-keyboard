@@ -71,7 +71,9 @@ static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
 // SpringBoard 侧签发 sandbox extension token 放进配置剪贴板，远端 consume 后即可读目录；
 // 万一 token 通道失效，SpringBoard 还会把缩放后的帧 PNG 打包成剪贴板 item 兜底。
 static NSString * const kDIFrameBlobType = @"com.songpihuadan.islandbg.frames";
+static NSString * const kDIRemoteStateType = @"com.songpihuadan.islandbg.remote";
 static NSString * const kDIRemoteBundle  = @"com.apple.MediaRemoteUI";
+static BOOL DIRemoteReportedAlive(void);
 static NSString * DIFrameDirForKind(DIIslandKind kind) {
     return [kDIFrameRoot stringByAppendingPathComponent:
             (kind == DIIslandExpanded) ? @"展开岛" : @"紧凑岛"];
@@ -926,6 +928,15 @@ static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
 // 于是原本只在布局回调里执行的复活逻辑永远不会被调用，逐帧图就一直消失。
 static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     DIFrameClipReap();
+    // 远端 MediaRemoteUI 已接管展开态大封面时，SpringBoard 侧这层（0.0.19 的放大/偏移）
+    // 只会叠出一个错位的方块，直接停用；远端没上报就继续保留旧逻辑兜底。
+    if (cur == DIIslandExpanded && DIRemoteReportedAlive()) {
+        UIView *a = [container viewWithTag:kDIFrameTag];
+        DIFrameClip *c = a ? objc_getAssociatedObject(a, &kDIFrameClipKey) : nil;
+        if (c) { [c stop]; [c restoreAlbum]; }
+        if (a) a.hidden = YES;
+        return;
+    }
     DIState *st = [DIState shared];
     NSString *sfx = DISuffix(cur);
     BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
@@ -1374,6 +1385,23 @@ static void DIFrameFastTick(void) {
 static BOOL DIInRemoteUI(void) {
     return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:kDIRemoteBundle];
 }
+
+// 远端进程在剪贴板留一个短状态 item，SpringBoard 侧据此判断「远端已接管」，
+// 也方便主机侧探针直接确认 hook 是否生效、帧数多少、定位在哪。
+static BOOL DIRemoteReportedAlive(void) {
+    for (NSDictionary *item in [UIPasteboard generalPasteboard].items)
+        if (item[kDIRemoteStateType]) return YES;
+    return NO;
+}
+static void DIRemoteReport(UIView *host, CGRect r, NSUInteger frames) {
+    static BOOL reported = NO;
+    if (reported) return;
+    NSString *s = [NSString stringWithFormat:@"OK|%@|%@|%lu",
+                   [host class], NSStringFromCGRect(r), (unsigned long)frames];
+    [[UIPasteboard generalPasteboard] addItems:@[@{kDIRemoteStateType: s}]];
+    reported = YES;
+    DILog(@"remote status reported %@", s);
+}
 static CGFloat const kDIRemoteMinSide = 34.0f;  // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
 
 static NSDictionary * DIRemoteConfig(void) {
@@ -1430,8 +1458,26 @@ static void DIPublishFrameBlob(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIPasteboard *pb = [UIPasteboard generalPasteboard];
             NSString *cfg = pb.string;
+            // setString: 会清空 items；之前帧包把配置 string 挤掉后，
+            // 沙盒 token 就再也写不进去。这里从本地缓存把配置补回来。
+            if (![cfg hasPrefix:kDIPrefix]) {
+                NSData *cached = [NSData dataWithContentsOfFile:DICachePath()];
+                NSString *s = cached ? [[NSString alloc] initWithData:cached encoding:NSUTF8StringEncoding] : nil;
+                if (s) cfg = [kDIPrefix stringByAppendingString:s];
+            }
             NSMutableArray *items = [NSMutableArray array];
-            if ([cfg hasPrefix:kDIPrefix]) [items addObject:@{@"public.utf8-plain-text": cfg}];
+            BOOL hasCfg = NO;
+            for (NSDictionary *old in pb.items) {
+                NSMutableDictionary *keep = [NSMutableDictionary dictionary];
+                for (NSString *k in [old allKeys]) {
+                    if ([k isEqualToString:kDIFrameBlobType]) continue;
+                    keep[k] = old[k];
+                    if ([k isEqualToString:@"public.utf8-plain-text"]) hasCfg = YES;
+                }
+                if (keep.count) [items addObject:keep];
+            }
+            if (!hasCfg && [cfg hasPrefix:kDIPrefix])
+                [items insertObject:@{@"public.utf8-plain-text": cfg} atIndex:0];
             [items addObject:@{kDIFrameBlobType: blob}];
             pb.items = items;
             DILog(@"frame blob published %lu frames %lu bytes",
@@ -1557,6 +1603,7 @@ static void DIRemoteAttach(UIView *host) {
         }
     }
     [clip start];
+    DIRemoteReport(host, r, clip.frames.count);
 }
 
 static void DIRemoteTick(void) {
