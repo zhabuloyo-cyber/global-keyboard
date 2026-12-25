@@ -19,6 +19,8 @@
 			<string>com.songpihuadan.folderbg.prefs</string>
 			<key>key</key>
 			<string>Enabled</string>
+			<key>icon</key>
+			<string>FBIconEnable.png</string>
 			<key>label</key>
 			<string>启用自定义背景</string>
 			<key>subtitle</key>
@@ -41,6 +43,8 @@
 			<string>com.songpihuadan.folderbg.prefs</string>
 			<key>key</key>
 			<string>DimAlpha</string>
+			<key>icon</key>
+			<string>FBIconDim.png</string>
 			<key>min</key>
 			<real>0</real>
 			<key>max</key>
@@ -59,6 +63,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconPreview.png</string>
 			<key>label</key>
 			<string>预览并选择背景</string>
 			<key>action</key>
@@ -67,6 +73,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconFolder.png</string>
 			<key>label</key>
 			<string>打开素材文件夹</string>
 			<key>action</key>
@@ -75,6 +83,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconClear.png</string>
 			<key>label</key>
 			<string>清除当前背景</string>
 			<key>action</key>
@@ -97,6 +107,8 @@
 			<string>com.songpihuadan.folderbg.prefs</string>
 			<key>key</key>
 			<string>SoundEnabled</string>
+			<key>icon</key>
+			<string>FBIconSound.png</string>
 			<key>label</key>
 			<string>视频背景声音</string>
 		</dict>
@@ -109,6 +121,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconStatus.png</string>
 			<key>label</key>
 			<string>查看当前配置</string>
 			<key>action</key>
@@ -117,6 +131,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconRefresh.png</string>
 			<key>label</key>
 			<string>立即刷新文件夹</string>
 			<key>action</key>
@@ -125,6 +141,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>FBIconReset.png</string>
 			<key>label</key>
 			<string>恢复全部默认</string>
 			<key>action</key>

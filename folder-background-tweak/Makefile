@@ -3,7 +3,7 @@
 THEOS_PACKAGE_SCHEME = rootless
 
 TARGET := iphone:clang:latest:14.0
-TARGET_VERSION := 0.1.2
+TARGET_VERSION := 0.1.3
 
 # SpringBoard 是 arm64e 进程；设置 App 也以 arm64e 加载 bundle，
 # 编译 fat binary 同时带两种架构，避免 dlopen 报 incompatible architecture。
@@ -35,6 +35,7 @@ include $(THEOS_MAKE_PATH)/bundle.mk
 internal-stage::
 	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences$(ECHO_END)
 	$(ECHO_NOTHING)cp FolderBackgroundPrefs.plist $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/FolderBackgroundPrefs.plist$(ECHO_END)
+	$(ECHO_NOTHING)cp Resources/FBIcon*.png $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/$(ECHO_END)
 
 # Theos 的 rootless scheme 会强制把包架构设成 iphoneos-arm64，
 # 但这台设备重新越狱后 dpkg 架构是 iphoneos-arm64e，必须在 include 之后覆盖。

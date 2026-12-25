@@ -217,10 +217,10 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     self.navigationItem.title = @"选择背景";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(closePanel)];
-    UIBarButtonItem *folderItem = [[UIBarButtonItem alloc]
-        initWithTitle:@"文件夹" style:UIBarButtonItemStylePlain target:self action:@selector(jumpToFolder)];
-    UIBarButtonItem *refreshItem = [[UIBarButtonItem alloc]
-        initWithTitle:@"刷新" style:UIBarButtonItemStylePlain target:self action:@selector(reloadMedia)];
+    UIBarButtonItem *folderItem = [self fb_barItemWithTitle:@"文件夹"
+        icon:@"FBIconFilza.png" action:@selector(jumpToFolder)];
+    UIBarButtonItem *refreshItem = [self fb_barItemWithTitle:@"刷新"
+        icon:@"FBIconRefresh.png" action:@selector(reloadMedia)];
     // 数组第一个显示在最右侧：文件夹 | 刷新
     self.navigationItem.rightBarButtonItems = @[folderItem, refreshItem];
 
@@ -283,6 +283,20 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         self.lastLayoutWidth = w;
         [self.collectionView.collectionViewLayout invalidateLayout];
     }
+}
+
+- (UIBarButtonItem *)fb_barItemWithTitle:(NSString *)title icon:(NSString *)name action:(SEL)action {
+    NSBundle *bundle = [NSBundle bundleForClass:[self class]];
+    UIImage *img = [UIImage imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil];
+    if (!img) img = [UIImage imageNamed:name];
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    if (img) [btn setImage:img forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:15];
+    btn.imageEdgeInsets = UIEdgeInsetsMake(0, -6, 0, 0);
+    [btn sizeToFit];
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return [[UIBarButtonItem alloc] initWithCustomView:btn];
 }
 
 - (void)closePanel {

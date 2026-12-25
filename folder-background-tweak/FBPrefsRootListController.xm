@@ -10,8 +10,66 @@
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import "FBPrefs.h"
 #import "FBMediaPreviewController.h"
+
+@interface PSTableCell : UITableViewCell
+@end
+
+// 让设置页每一行的图标固定显示在左侧，文字自动右移，避免被 PSTableCell 默认布局覆盖。
+@interface PSTableCell (FBIconLayout)
+- (void)fb_layoutSubviewsWithIcon;
+@end
+
+@implementation PSTableCell (FBIconLayout)
++ (void)load {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method orig = class_getInstanceMethod(self, @selector(layoutSubviews));
+        Method swiz = class_getInstanceMethod(self, @selector(fb_layoutSubviewsWithIcon));
+        if (orig && swiz) method_exchangeImplementations(orig, swiz);
+    });
+}
+
+- (void)fb_layoutSubviewsWithIcon {
+    [self fb_layoutSubviewsWithIcon]; // 原 layoutSubviews
+    UIImageView *iv = self.imageView;
+    if (!iv || !iv.image) return;
+    if (!iv.superview) [self.contentView addSubview:iv];
+
+    CGFloat h = self.bounds.size.height;
+    CGFloat side = MIN(29.0f, MAX(20.0f, h - 8.0f));
+    iv.frame = CGRectMake(14.0f, (h - side) / 2.0f, side, side);
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = side * 0.24f;
+    iv.layer.masksToBounds = YES;
+
+    CGFloat tx = CGRectGetMaxX(iv.frame) + 12.0f;
+    CGFloat maxW = MAX(0.0f, self.bounds.size.width - tx - 16.0f);
+    if (self.textLabel) {
+        CGRect tf = self.textLabel.frame;
+        tf.origin.x = tx;
+        tf.size.width = maxW;
+        self.textLabel.frame = tf;
+    }
+    if (self.detailTextLabel) {
+        CGRect df = self.detailTextLabel.frame;
+        df.origin.x = tx;
+        df.size.width = maxW;
+        self.detailTextLabel.frame = df;
+    }
+}
+@end
+
+static UIImage * FBRowIcon(NSString *name) {
+    if (name.length == 0) return nil;
+    NSBundle *bundle = [NSBundle bundleForClass:[FBPrefsRootListController class]];
+    UIImage *img = [UIImage imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil];
+    if (!img) img = [UIImage imageNamed:name];
+    return img;
+}
 
 @interface FBPrefsRootListController : PSListController
 @end
@@ -23,6 +81,21 @@
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
     return _specifiers;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    NSString *iconName = [spec propertyForKey:@"icon"];
+    UIImage *icon = FBRowIcon(iconName);
+    if (icon && cell.imageView) {
+        cell.imageView.image = icon;
+        cell.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        cell.imageView.layer.cornerRadius = 7.0f;
+        cell.imageView.layer.masksToBounds = YES;
+        [cell setNeedsLayout];
+    }
+    return cell;
 }
 
 - (void)showTitle:(NSString *)title msg:(NSString *)msg {
