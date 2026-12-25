@@ -1625,7 +1625,22 @@ static void DIRemoteAttach(UIView *host) {
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
 
     UIView *content = nil;
-    if ([host respondsToSelector:@selector(artworkView)]) {
+    // 0.0.25：展开态真实封面是 MRUActivityNowPlayingView 的 artworkViews 数组
+    // （实测返回 2 个 MRUActivityArtworkView，第一个 66x66 在左侧 accessory 里）。
+    // 旧代码只找 artworkView 单选，取不到就退回 host.bounds(407.33x196)，
+    // 正是「逐帧变大覆盖整个岛」的根因。
+    if ([host respondsToSelector:@selector(artworkViews)]) {
+        id arr = ((id (*)(id, SEL))objc_msgSend)(host, @selector(artworkViews));
+        if ([arr isKindOfClass:[NSArray class]]) {
+            for (UIView *v in (NSArray *)arr) {
+                if (![v isKindOfClass:[UIView class]] || v.tag == kDIFrameTag) continue;
+                if (MIN(v.bounds.size.width, v.bounds.size.height) >= kDIRemoteMinSide) {
+                    content = v; break;
+                }
+            }
+        }
+    }
+    if (!content && [host respondsToSelector:@selector(artworkView)]) {
         UIView *v = ((UIView *(*)(id, SEL))objc_msgSend)(host, @selector(artworkView));
         if ([v isKindOfClass:[UIView class]]) content = v;
     }
@@ -1634,8 +1649,9 @@ static void DIRemoteAttach(UIView *host) {
             if (v.tag != kDIFrameTag && [v isKindOfClass:[UIImageView class]]) { content = v; break; }
         }
     }
-    // 0.0.24：绝不退回 host.bounds —— 它往往就是整块展开岛，是「逐帧铺满整岛」的根源。
-    CGRect src = content ? content.frame : CGRectZero;
+    // 0.0.24：绝不退回 host.bounds。0.0.25：把封面 bounds 转换到 host 坐标系，
+    // accessory/父视图层级与 transform 都自动处理，anim 仍挂在 host 上。
+    CGRect src = content ? [content convertRect:content.bounds toView:host] : CGRectZero;
     BOOL big = (src.size.width >= kDIRemoteMinSide && src.size.height >= kDIRemoteMinSide);
     if (!on || !content || !big || host.hidden || host.alpha < 0.01) {
         if (clip) { [clip stop]; [clip restoreAlbum]; }
@@ -1746,21 +1762,13 @@ static void DIRemoteSetup(void) {
 
 %group DIRemoteUI
 
-%hook MRUNowPlayingArtworkView
-- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
-- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
-%end
-
-%hook MRUArtworkView
-- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
-- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
-%end
-
+// 0.0.25：只 hook 灵动岛展开态的 MRUActivityNowPlayingView。
+// MRUNowPlayingArtworkView 在本机 iOS 16.2 根本不存在；MRUArtworkView 属于
+// 全屏/CoverSheet 的 365.5x365.5 大专辑图，hook 它会误伤别的窗口。
 %hook MRUActivityNowPlayingView
 - (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
 - (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
+- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
 %end
 
 %end   // DIRemoteUI
