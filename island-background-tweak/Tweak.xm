@@ -595,6 +595,7 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic, strong) CADisplayLink *link;
 @property (nonatomic) NSTimeInterval lastStamp;
 @property (nonatomic) NSInteger loadSeq;
+@property (nonatomic) NSTimeInterval lastLoadTime;
 - (void)loadAsync:(CGFloat)maxSide;
 - (void)start;
 - (void)stop;
@@ -694,6 +695,22 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
 }
 @end
 
+// 活跃逐帧动画弱表：岛容器内容被系统重建时，旧的 anim 视图会脱离层级，
+// CADisplayLink 仍强持有 clip（target）造成空转与泄漏，这里统一回收。
+static NSHashTable<DIFrameClip *> * DIFrameClips(void) {
+    static NSHashTable *table = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSHashTable weakObjectsHashTable]; });
+    return table;
+}
+static void DIFrameClipReap(void) {
+    NSMutableArray<DIFrameClip *> *dead = [NSMutableArray array];
+    for (DIFrameClip *c in [DIFrameClips() copy]) {
+        if (!c.animView || !c.animView.superview) { [c stop]; [c restoreAlbum]; [dead addObject:c]; }
+    }
+    for (DIFrameClip *c in dead) [DIFrameClips() removeObject:c];
+}
+
 // 运行时自适应定位专辑封面：不硬编码坐标，系统布局变化时重新查找。
 // 紧凑态封面是 22x22/26x22 的 CAPortalLayer portal 视图；长按展开的大岛里
 // 封面层级更深、尺寸更大，所以放宽深度与尺寸上限，并逐级向上扩大搜索根。
@@ -721,8 +738,11 @@ static UIView * DIFindAlbumViewIn(UIView *root, UIView *container) {
                          ([cn rangeOfString:@"NowPlaying" options:NSCaseInsensitiveSearch].location != NSNotFound);
         if (isPortal || isAccessory || isArtwork) {
             CGSize s = v.bounds.size;
+            // 注意不能用 alpha 过滤：我们自己会把选中的封面 alpha 压成 0，
+            // 一旦按 alpha>0 排除，下次布局就再也找不到它，逐帧层会被判定为
+            // 「封面丢失」而退回兜底位置、旧封面还会被 restore 回来，表现为逐帧图消失。
             if (s.width > 4 && s.height > 4 && s.width < 220 && s.height < 220 &&
-                ![v isHidden] && v.alpha > 0.01) {
+                ![v isHidden]) {
                 CGRect r = [v convertRect:v.bounds toView:container];
                 // 展开/收起动画里未激活的 portal 会被 transform 压成 0 宽；
                 // 只认换算后确实有面积、且落在岛区域内的候选，否则逐帧层会变成 0 宽看不见。
@@ -762,7 +782,11 @@ static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
     return CGRectMake(8.0f, (cs.height - side) / 2.0f, side, side);
 }
 
+// 每次调用都做一次「自愈」：打开文件夹等操作会让 SpringBoard 重建岛的内容层级、
+// 恢复封面的 alpha、后加视图盖住逐帧层，而容器本身不一定触发 layoutSubviews，
+// 于是原本只在布局回调里执行的复活逻辑永远不会被调用，逐帧图就一直消失。
 static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
+    DIFrameClipReap();
     DIState *st = [DIState shared];
     NSString *sfx = DISuffix(cur);
     BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
@@ -770,6 +794,12 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     NSString *want = (cur == DIIslandExpanded) ? st.frameGroupExpanded : st.frameGroupCompact;
     NSString *dir = DIFrameActiveDir(cur, want);
     UIView *anim = [container viewWithTag:kDIFrameTag];
+    BOOL healed = NO;
+    // 系统若把逐帧层挪到别处/移除后又被 viewWithTag 找到，重新挂回容器。
+    if (anim && anim.superview != container) {
+        [container addSubview:anim];
+        healed = YES;
+    }
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
     UIView *album = enabled ? DIFindAlbumView(container) : nil;
     // 展开动画期间系统可能暂时把封面移出层级；沿用上一次的封面，避免逐帧图闪没。
@@ -792,16 +822,23 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         anim.userInteractionEnabled = NO;
         anim.backgroundColor = [UIColor clearColor];
         [container addSubview:anim];   // 容器级子视图绘制在更深层的系统封面之上
-        clip = [DIFrameClip new];
-        clip.animView = anim;
-        objc_setAssociatedObject(anim, &kDIFrameClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DILog(@"frame animator attached (%@) to %@", sfx, [container class]);
     }
+    if (!clip) {
+        clip = [DIFrameClip new];
+        objc_setAssociatedObject(anim, &kDIFrameClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        healed = YES;
+    }
+    clip.animView = anim;   // weak 引用可能被系统层级变动清空，每次复原
+    [DIFrameClips() addObject:clip];
+    if (anim.hidden) healed = YES;
+
     if (clip.albumView && clip.albumView != album) [clip restoreAlbum];
     if (album) {
         clip.albumView = album;
         if (!clip.albumHidden) { clip.savedAlpha = album.alpha; clip.albumHidden = YES; }
-        album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次布局都压住
+        if (album.alpha > 0.001) healed = YES;   // 系统把封面 alpha 重设回来了
+        album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次都压住
     }
 
     // 找不到封面 / 换算后 0 宽时仍显示逐帧图（岛左侧封面区），展开态才不会「完全没效果」。
@@ -819,13 +856,29 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
 
     NSString *sig = DIFrameSignature(dir);
     clip.fps = fps;
+    CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (![clip.dir isEqualToString:dir] || ![clip.signature isEqualToString:sig]) {
         clip.dir = dir;
         clip.signature = sig;
-        CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
+        clip.lastLoadTime = now;
+        [clip loadAsync:side];
+    } else if (clip.frames.count == 0 && now - clip.lastLoadTime > 2.0) {
+        // 上次异步加载恰好撞上层级切换/首次目录为空，定时重试，不让动画空转。
+        clip.lastLoadTime = now;
         [clip loadAsync:side];
     }
     [clip start];
+
+    if (healed) {
+        static NSTimeInterval sDILastHealLog = 0;
+        if (now - sDILastHealLog > 5.0) {
+            sDILastHealLog = now;
+            DILog(@"frame layer healed (%@): anim=%@ album=%@ frames=%lu",
+                  sfx, NSStringFromCGRect(anim.frame), [album class],
+                  (unsigned long)clip.frames.count);
+        }
+    }
 }
 
 #pragma mark - 圆角跟随（灵动岛是 continuous 药丸圆角）
@@ -918,6 +971,23 @@ static void DIRefreshVisible(void) {
     }
 }
 
+// 只复活逐帧层（不碰视频播放器），合并到下一个主循环，避免布局动画里同步重入。
+static BOOL sDIFrameRefreshPending = NO;
+static void DIFrameHealVisible(void) {
+    for (UIView *v in [DIBackgroundViews() copy]) {
+        UIView *container = v.superview;
+        if (container) DIAttachFrameAnimation(container, DIKindForContainer(container));
+    }
+}
+static void DIScheduleFrameRefresh(void) {
+    if (sDIFrameRefreshPending) return;
+    sDIFrameRefreshPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sDIFrameRefreshPending = NO;
+        DIFrameHealVisible();
+    });
+}
+
 // 播放保活：无音轨 composition 已让播放器不碰音频会话，但锁屏/息屏、内存压力、
 // 其它进程抢占解码资源仍可能把 AVPlayer 挂起（rate 归零且不会自动恢复），
 // 表现为「灵动岛视频播放一会儿就暂停」。逐个岛容器检查并恢复，坏掉的 item 则重建。
@@ -925,6 +995,9 @@ static NSTimeInterval sDILastRebuild = 0;
 
 static void DIKeepAliveTick(void) {
     DIState *st = [DIState shared];
+    // 逐帧层保活：打开文件夹、切换前后台、系统重建岛内容时，容器不一定触发布局，
+    // 但封面 alpha / 子视图层级会被系统改回去。定时把逐帧层压回去，1.5s 内自愈。
+    if (st.enabled && (st.frameEnabledCompact || st.frameEnabledExpanded)) DIFrameHealVisible();
     if (!st.enabled) return;
     for (UIView *v in [DIBackgroundViews() copy]) {
         if (v.hidden || !v.superview) continue;   // 只保活当前显示的那一层
@@ -980,6 +1053,34 @@ static void DIKeepAliveTick(void) {
 - (void)didMoveToWindow {
     %orig;
     if (self.window) DIAttachBackground(self);
+    DIScheduleFrameRefresh();
+}
+
+// 系统往岛里加内容视图（切歌 / 打开文件夹 / 场景切换）时，新视图可能盖住逐帧层，
+// 而且容器自身不触发 layoutSubviews，必须在这里安排一次异步复活。
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (subview.tag != kDIFrameTag) DIScheduleFrameRefresh();
+}
+
+- (void)willRemoveSubview:(UIView *)subview {
+    %orig;
+    if (subview.tag == kDIFrameTag) {
+        DIFrameClip *c = objc_getAssociatedObject(subview, &kDIFrameClipKey);
+        [c stop];
+    } else {
+        DIScheduleFrameRefresh();
+    }
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    DIScheduleFrameRefresh();
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden) DIScheduleFrameRefresh();
 }
 
 %end
