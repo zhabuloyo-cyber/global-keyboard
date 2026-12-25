@@ -43,8 +43,6 @@
 			<string>com.songpihuadan.folderbg.prefs</string>
 			<key>key</key>
 			<string>DimAlpha</string>
-			<key>icon</key>
-			<string>FBIconDim.png</string>
 			<key>min</key>
 			<real>0</real>
 			<key>max</key>
