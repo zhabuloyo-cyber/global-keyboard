@@ -632,6 +632,32 @@ static NSString * DIFrameSignature(NSString *dir) {
     return s;
 }
 
+// 目录签名缓存：形态快速检测每 0.2s 跑一次，没必要每次都列目录 + 排序 + stat。
+// TTL 1s，用户换帧 / 换组最多 1s 内自动重载。
+static NSString * DIFrameSignatureCached(NSString *dir) {
+    static NSMutableDictionary<NSString *, NSArray *> *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    NSArray *e = cache[dir];
+    if (e && now - [e[1] doubleValue] < 1.0) return e[0];
+    NSString *sig = DIFrameSignature(dir) ?: @"";
+    cache[dir] = @[sig, @(now)];
+    return sig;
+}
+
+// 已解码帧序列缓存：展开岛 <-> 紧凑岛来回切换时，不再每次重新解码 198/241 张 PNG，
+// 命中缓存后同步换图，消除「返回紧凑岛后逐帧图迟迟不出现」的解码延迟。
+static NSCache<NSString *, NSArray<UIImage *> *> * DIFrameCache(void) {
+    static NSCache *c = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = [NSCache new]; c.countLimit = 3; });
+    return c;
+}
+static NSString * DIFrameCacheKey(NSString *dir, NSString *sig, CGFloat side) {
+    return [NSString stringWithFormat:@"%@|%@|%.0f", dir, sig ?: @"", side];
+}
+
 // 逐帧缩略图：按显示尺寸预解码，100 帧 × 132px 只有几 MB，避免把 480x268 原图全塞进内存。
 static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
     UIImage *src = [UIImage imageWithContentsOfFile:path];
@@ -649,6 +675,17 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
 
 @implementation DIFrameClip
 - (void)loadAsync:(CGFloat)maxSide {
+    NSString *key = DIFrameCacheKey(self.dir, self.signature, maxSide);
+    NSArray *cached = [DIFrameCache() objectForKey:key];
+    if (cached.count) {
+        self.loadSeq++;               // 作废可能还在跑的后台解码
+        self.frames = cached;
+        self.index = 0;
+        self.lastStamp = 0;           // 下一帧立即刷新，不等一个 fps 间隔
+        if (self.animView) ((UIImageView *)self.animView).image = cached[0];
+        DILog(@"frame sequence cache hit %@: %lu frames", self.dir, (unsigned long)cached.count);
+        return;
+    }
     NSArray *paths = DIFramePaths(self.dir);
     if (paths.count == 0) { self.frames = nil; return; }
     NSInteger seq = ++self.loadSeq;
@@ -659,12 +696,14 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
             UIImage *im = DIFrameThumb(p, maxSide);
             if (im) [imgs addObject:im];
         }
+        if (imgs.count) [DIFrameCache() setObject:imgs forKey:key];
         dispatch_async(dispatch_get_main_queue(), ^{
             DIFrameClip *c = weakSelf;
             if (!c || seq != c.loadSeq) return;
             c.frames = imgs;
             c.index = 0;
-            if (imgs.count) ((UIImageView *)c.animView).image = imgs[0];
+            c.lastStamp = 0;
+            if (imgs.count && c.animView) ((UIImageView *)c.animView).image = imgs[0];
             DILog(@"frame sequence loaded %@: %lu frames fps=%ld", c.dir,
                   (unsigned long)imgs.count, (long)c.fps);
         });
@@ -854,7 +893,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     CGFloat cr = album ? album.layer.cornerRadius : 0;
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
-    NSString *sig = DIFrameSignature(dir);
+    NSString *sig = DIFrameSignatureCached(dir);
     clip.fps = fps;
     CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -1114,6 +1153,34 @@ static void DIKeepAliveTick(void) {
 
 %end
 
+// 形态快速检测：0.2s 粒度盯 container 可见宽度，展开岛收起动画一结束就立刻
+// 切回紧凑岛（视频/背景/逐帧一起切），不再等 1.5s 的播放保活定时器。
+// 逐帧层的 folder 自愈也借这个通道缩到 0.6s 一次。
+static DIIslandKind sDIFastLastKind = (DIIslandKind)-1;
+static NSTimeInterval sDIFastLastHeal = 0;
+static void DIFrameFastTick(void) {
+    DIState *st = [DIState shared];
+    if (!st.enabled) return;
+    UIView *container = nil;
+    for (UIView *v in [DIBackgroundViews() copy]) {
+        if (v.superview) { container = v.superview; break; }
+    }
+    if (!container) return;
+    DIIslandKind cur = DIKindForContainer(container);
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (cur != sDIFastLastKind) {
+        sDIFastLastKind = cur;
+        sDIFastLastHeal = now;
+        DIRefreshVisible();
+        DILog(@"island fast switch -> %@ (visible=%.2f)", DISuffix(cur), DIVisibleWidth(container));
+        return;
+    }
+    if ((st.frameEnabledCompact || st.frameEnabledExpanded) && now - sDIFastLastHeal >= 0.6) {
+        sDIFastLastHeal = now;
+        DIFrameHealVisible();
+    }
+}
+
 // 长按 / 拖拽展开手势：作为「展开岛」形态的额外信号。
 // 只置标志、异步刷新，绝不在系统布局动画里同步重建播放器。
 %hook SBSystemApertureLongPressGestureRecognizer
@@ -1126,11 +1193,13 @@ static void DIKeepAliveTick(void) {
         }
     } else if (state == UIGestureRecognizerStateEnded || state == UIGestureRecognizerStateCancelled ||
                state == UIGestureRecognizerStateFailed) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            sDIUserExpanded = NO;
-            DIRefreshVisible();
-        });
+        // 旧版在这里等 2 秒才清标志，导致收起后仍按展开岛配置跑整整 2 秒 ——
+        // 这就是「返回紧凑岛逐帧图有延迟」的主要来源。现在立刻清，
+        // 收起动画期间由 container 可见宽度继续判展开，动画结束由快速检测切回。
+        sDIUserExpanded = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
     }
 }
 %end
@@ -1145,11 +1214,10 @@ static void DIKeepAliveTick(void) {
         }
     } else if (state == UIGestureRecognizerStateEnded || state == UIGestureRecognizerStateCancelled ||
                state == UIGestureRecognizerStateFailed) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            sDIUserExpanded = NO;
-            DIRefreshVisible();
-        });
+        sDIUserExpanded = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
     }
 }
 %end
@@ -1172,6 +1240,11 @@ static void DIKeepAliveTick(void) {
         DIKeepAliveTick();
     });
 
+    // 形态快速检测：展开岛 <-> 紧凑岛切换在 0.2s 内响应
+    NSTimer *fast = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t) {
+        DIFrameFastTick();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:fast forMode:NSRunLoopCommonModes];
     // 播放保活：定时检查 + 前后台/卡顿/音频中断结束通知兜底
     NSTimer *ka = [NSTimer timerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) {
         DIKeepAliveTick();
