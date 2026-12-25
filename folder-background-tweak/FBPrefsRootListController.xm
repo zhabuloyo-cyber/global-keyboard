@@ -159,17 +159,6 @@ static UIImage * FBRowIcon(NSString *name) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)openFolder:(id)sender {
-    __weak typeof(self) weakSelf = self;
-    [[UIApplication sharedApplication] openURL:FBPrefsFilzaFolderURL() options:@{} completionHandler:^(BOOL success) {
-        if (success) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf showTitle:@"无法打开素材文件夹"
-                msg:@"未检测到 Filza。请手动用文件管理器打开：\n/var/mobile/Library/FolderBackground/"];
-        });
-    }];
-}
-
 - (void)clearMedia:(id)sender {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     // 必须写显式空值：仅删字段会让 SpringBoard 回退到旧 plist/旧缓存。
