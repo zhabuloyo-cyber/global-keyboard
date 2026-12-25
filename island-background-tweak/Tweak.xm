@@ -38,6 +38,7 @@
 #import <objc/message.h>
 #import <notify.h>
 #include <math.h>
+#include <dlfcn.h>
 
 #define DILog(fmt, ...) NSLog((@"[怂皮花蛋/IslandBG] " fmt), ##__VA_ARGS__)
 
@@ -66,6 +67,11 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 // 插件按文件名顺序循环播放选中那一组，叠加在系统专辑封面位置代替它。
 static NSString * const kDIFrameRoot = @"/var/mobile/Library/IslandBackground/frames";
 static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
+// MediaRemoteUI 是沙盒进程，读不到 /var/mobile/Library 下的逐帧素材。
+// SpringBoard 侧签发 sandbox extension token 放进配置剪贴板，远端 consume 后即可读目录；
+// 万一 token 通道失效，SpringBoard 还会把缩放后的帧 PNG 打包成剪贴板 item 兜底。
+static NSString * const kDIFrameBlobType = @"com.songpihuadan.islandbg.frames";
+static NSString * const kDIRemoteBundle  = @"com.apple.MediaRemoteUI";
 static NSString * DIFrameDirForKind(DIIslandKind kind) {
     return [kDIFrameRoot stringByAppendingPathComponent:
             (kind == DIIslandExpanded) ? @"展开岛" : @"紧凑岛"];
@@ -1196,6 +1202,11 @@ static void DIKeepAliveTick(void) {
 
 #pragma mark - Hooks
 
+// 0.0.20：把 SpringBoard 专属 hook 收进独立 group。
+// 同一个 dylib 也会注入 com.apple.MediaRemoteUI（跨进程封面的生产端），
+// 那边不能 hook SpringBoard 的类，也不能跑视频/背景/保活逻辑。
+%group DISpringBoard
+
 %hook SBSystemApertureContainerView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1352,7 +1363,254 @@ static void DIFrameFastTick(void) {
 }
 %end
 
+%end   // DISpringBoard
+
+#pragma mark - MediaRemoteUI：跨进程封面的生产端（0.0.20）
+
+// 展开岛真正的专辑封面由 com.apple.MediaRemoteUI 进程渲染，SpringBoard 侧只有
+// 一整块 CALayerHost（实测 407.33x488.8），既压不到 alpha 也拿不到坐标。
+// 0.0.20 起把逐帧层放到内容生产端：直接 hook MRU* 视图，用 artworkView 的
+// frame 定位，压掉它的 alpha，再叠自己的逐帧 UIImageView —— 天然精确对齐。
+static BOOL DIInRemoteUI(void) {
+    return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:kDIRemoteBundle];
+}
+static CGFloat const kDIRemoteMinSide = 34.0f;  // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
+
+static NSDictionary * DIRemoteConfig(void) {
+    NSString *raw = [UIPasteboard generalPasteboard].string;
+    if (![raw hasPrefix:kDIPrefix]) return nil;
+    NSData *d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    return [c isKindOfClass:[NSDictionary class]] ? c : nil;
+}
+
+// SpringBoard 侧：给素材目录签发 sandbox extension，token 塞进配置剪贴板。
+static void DIPublishFrameSandboxToken(void) {
+    typedef char *(*IssueFn)(const char *, const char *, uint32_t);
+    IssueFn issue = (IssueFn)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
+    if (!issue) return;
+    char *tok = issue("com.apple.app-sandbox.read", [kDIFrameRoot fileSystemRepresentation], 0);
+    if (!tok) return;
+    NSString *token = [NSString stringWithUTF8String:tok] ?: @"";
+    free(tok);
+    NSString *raw = [UIPasteboard generalPasteboard].string;
+    if (![raw hasPrefix:kDIPrefix]) return;
+    NSMutableDictionary *c = [NSJSONSerialization JSONObjectWithData:
+        [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding]
+        options:NSJSONReadingMutableContainers error:nil];
+    if (![c isKindOfClass:[NSMutableDictionary class]]) return;
+    if ([c[@"SbxToken"] isEqualToString:token]) return;
+    c[@"SbxToken"] = token;
+    NSData *d = [NSJSONSerialization dataWithJSONObject:c options:0 error:nil];
+    if (d) [UIPasteboard generalPasteboard].string =
+        [kDIPrefix stringByAppendingString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]];
+    DILog(@"frame sandbox token published (%lu chars)", (unsigned long)token.length);
+}
+
+// 兜底通道：SpringBoard 把展开岛组的帧缩到 96px，打包成一个剪贴板 item。
+// sandbox token 万一失效，远端也能播帧（读一次后常驻内存，不再依赖剪贴板）。
+static void DIPublishFrameBlob(void) {
+    DIState *st = [DIState shared];
+    NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
+    NSArray *paths = DIFramePaths(dir);
+    if (paths.count == 0) return;
+    // 缩略解码放后台，避免主线程卡住岛布局动画；剪贴板写入回主线程。
+    NSArray *snapshot = [paths copy];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSMutableData *blob = [NSMutableData data];
+        uint32_t n = (uint32_t)MIN(snapshot.count, 2000);
+        [blob appendBytes:&n length:4];
+        for (NSUInteger i = 0; i < n; i++) {
+            UIImage *im = DIFrameThumb(snapshot[i], 96.0);
+            NSData *png = im ? UIImagePNGRepresentation(im) : nil;
+            uint32_t len = (uint32_t)MIN(png.length, 1u << 20);
+            [blob appendBytes:&len length:4];
+            if (len) [blob appendData:png];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIPasteboard *pb = [UIPasteboard generalPasteboard];
+            NSString *cfg = pb.string;
+            NSMutableArray *items = [NSMutableArray array];
+            if ([cfg hasPrefix:kDIPrefix]) [items addObject:@{@"public.utf8-plain-text": cfg}];
+            [items addObject:@{kDIFrameBlobType: blob}];
+            pb.items = items;
+            DILog(@"frame blob published %lu frames %lu bytes",
+                  (unsigned long)n, (unsigned long)blob.length);
+        });
+    });
+}
+
+static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
+    for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
+        id v = item[kDIFrameBlobType];
+        if (![v isKindOfClass:[NSData class]]) continue;
+        NSData *blob = v;
+        const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
+        NSUInteger L = blob.length;
+        if (L < 4) return nil;
+        uint32_t n; memcpy(&n, p, 4); p += 4;
+        if (n > 2000) return nil;
+        NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n];
+        for (uint32_t i = 0; i < n; i++) {
+            if ((NSUInteger)(p - base) + 4 > L) break;
+            uint32_t len; memcpy(&len, p, 4); p += 4;
+            if (len == 0 || (NSUInteger)(p - base) + len > L) break;
+            UIImage *im = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO]];
+            if (im) [imgs addObject:im];
+            p += len;
+        }
+        return imgs;
+    }
+    return nil;
+}
+
+static void DIConsumeFrameSandboxToken(void) {
+    NSString *token = DIRemoteConfig()[@"SbxToken"];
+    if (![token isKindOfClass:[NSString class]] || token.length == 0) return;
+    typedef int (*ConsumeFn)(const char *);
+    ConsumeFn consume = (ConsumeFn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+    if (!consume) return;
+    DILog(@"frame sandbox token consumed handle=%d", consume([token UTF8String]));
+}
+
+// 在远端 MRU 视图上叠逐帧层：定位直接用 artworkView.frame，不需要猜坐标。
+static void DIRemoteAttach(UIView *host) {
+    if (!host) return;
+    DIState *st = [DIState shared];
+    BOOL on = st.enabled && st.frameEnabledExpanded;
+    UIView *anim = [host viewWithTag:kDIFrameTag];
+    DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
+
+    UIView *content = nil;
+    if ([host respondsToSelector:@selector(artworkView)]) {
+        UIView *v = ((UIView *(*)(id, SEL))objc_msgSend)(host, @selector(artworkView));
+        if ([v isKindOfClass:[UIView class]]) content = v;
+    }
+    if (!content) {
+        for (UIView *v in host.subviews) {
+            if (v.tag != kDIFrameTag && [v isKindOfClass:[UIImageView class]]) { content = v; break; }
+        }
+    }
+    CGRect r = content ? content.frame : host.bounds;
+    BOOL big = (r.size.width >= kDIRemoteMinSide && r.size.height >= kDIRemoteMinSide);
+    if (!on || !big || host.hidden || host.alpha < 0.01) {
+        if (clip) { [clip stop]; [clip restoreAlbum]; }
+        if (anim) anim.hidden = YES;
+        return;
+    }
+
+    if (!anim) {
+        anim = [[UIImageView alloc] initWithFrame:r];
+        anim.tag = kDIFrameTag;
+        ((UIImageView *)anim).contentMode = UIViewContentModeScaleAspectFill;
+        anim.clipsToBounds = YES;
+        anim.userInteractionEnabled = NO;
+        anim.backgroundColor = [UIColor clearColor];
+        [host addSubview:anim];
+        DILog(@"remote frame animator on %@ frame=%@", [host class], NSStringFromCGRect(r));
+    }
+    if (!clip) {
+        clip = [DIFrameClip new];
+        objc_setAssociatedObject(anim, &kDIFrameClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    clip.animView = anim;
+    [DIFrameClips() addObject:clip];
+    if (content) {
+        clip.albumView = content;
+        clip.savedAlpha = content.alpha;
+        [clip hideAlbums:@[content]];   // 远端是真 UIView，压 alpha 一定生效
+    }
+    anim.frame = r;
+    anim.hidden = NO;
+    [host bringSubviewToFront:anim];
+    CGFloat cr = content.layer.cornerRadius;
+    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
+
+    clip.fps = st.frameFPSExpanded;
+    NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
+    BOOL readable = (DIFramePaths(dir).count > 0);
+    NSString *key = readable ? dir : [@"pb://" stringByAppendingString:(st.frameGroupExpanded ?: @"default")];
+    NSString *sig = readable ? (DIFrameSignatureCached(dir) ?: @"") : @"pb";
+    if (![clip.dir isEqualToString:key] || ![clip.signature isEqualToString:sig]) {
+        clip.dir = key;
+        clip.signature = sig;
+        clip.lastLoadTime = [NSDate timeIntervalSinceReferenceDate];
+        if (readable) {
+            [clip loadAsync:MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0))];
+        } else {
+            NSArray *imgs = DIRemoteFramesFromPasteboard();
+            clip.frames = imgs;
+            clip.index = 0;
+            clip.lastStamp = 0;
+            if (imgs.count) ((UIImageView *)anim).image = imgs[0];
+            DILog(@"remote frames from pasteboard: %lu", (unsigned long)imgs.count);
+        }
+    } else if (clip.frames.count == 0 &&
+               [NSDate timeIntervalSinceReferenceDate] - clip.lastLoadTime > 2.0) {
+        clip.lastLoadTime = [NSDate timeIntervalSinceReferenceDate];
+        if (readable) [clip loadAsync:MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0))];
+        else {
+            clip.frames = DIRemoteFramesFromPasteboard();
+            clip.index = 0;
+            clip.lastStamp = 0;
+            if (clip.frames.count) ((UIImageView *)anim).image = clip.frames[0];
+        }
+    }
+    [clip start];
+}
+
+static void DIRemoteTick(void) {
+    DIFrameClipReap();
+    for (DIFrameClip *c in [DIFrameClips() copy]) {
+        UIView *host = c.animView.superview;
+        if (host) DIRemoteAttach(host);
+    }
+}
+
+static void DIRemoteSetup(void) {
+    [DIState shared];
+    DIConsumeFrameSandboxToken();
+    int tok = 0;
+    notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
+        [[DIState shared] reload];
+        DIConsumeFrameSandboxToken();
+        DIRemoteTick();
+    });
+    NSTimer *t = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) {
+        DIRemoteTick();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+}
+
+%group DIRemoteUI
+
+%hook MRUNowPlayingArtworkView
+- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
+- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach(self); }
+%end
+
+%hook MRUArtworkView
+- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
+- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach(self); }
+%end
+
+%hook MRUActivityNowPlayingView
+- (void)layoutSubviews { %orig; DIRemoteAttach(self); }
+- (void)didMoveToWindow { %orig; DIRemoteAttach(self); }
+%end
+
+%end   // DIRemoteUI
+
 %ctor {
+    if (DIInRemoteUI()) {
+        %init(DIRemoteUI);
+        DIRemoteSetup();
+        DILog(@"loaded (MediaRemoteUI)");
+        return;
+    }
+    %init(DISpringBoard);
     DILog(@"loaded");
     // 预建逐帧目录，用户把 PNG 序列丢进去即可，设置里打开对应开关就生效。
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -1368,6 +1626,8 @@ static void DIFrameFastTick(void) {
         [st reload];
         DIRefreshVisible();
         DIKeepAliveTick();
+        DIPublishFrameSandboxToken();
+        DIPublishFrameBlob();
     });
 
     // 形态快速检测：展开岛 <-> 紧凑岛切换在 0.2s 内响应
@@ -1393,4 +1653,11 @@ static void DIFrameFastTick(void) {
         NSNumber *type = n.userInfo[AVAudioSessionInterruptionTypeKey];
         if (type.integerValue == AVAudioSessionInterruptionTypeEnded) DIKeepAliveTick();
     }];
+
+    // 给 MediaRemoteUI 进程准备帧素材通道（token + 剪贴板帧包）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        DIPublishFrameSandboxToken();
+        DIPublishFrameBlob();
+    });
 }
