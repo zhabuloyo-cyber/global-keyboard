@@ -724,6 +724,11 @@ static UIView * DIFindAlbumViewIn(UIView *root, UIView *container) {
             if (s.width > 4 && s.height > 4 && s.width < 220 && s.height < 220 &&
                 ![v isHidden] && v.alpha > 0.01) {
                 CGRect r = [v convertRect:v.bounds toView:container];
+                // 展开/收起动画里未激活的 portal 会被 transform 压成 0 宽；
+                // 只认换算后确实有面积、且落在岛区域内的候选，否则逐帧层会变成 0 宽看不见。
+                if (r.size.width < 6 || r.size.height < 6 ||
+                    !isfinite(r.origin.x) || !isfinite(r.origin.y)) continue;
+                if (r.origin.x < -60 || r.origin.x > container.bounds.size.width + 60) continue;
                 NSInteger score = isPortal ? 3 : (isAccessory ? 2 : 1);
                 if (score > bestScore || (score == bestScore && r.origin.x < bestX)) {
                     bestScore = score;
@@ -799,9 +804,13 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次布局都压住
     }
 
-    // 找不到封面时仍显示逐帧图（岛左侧封面区），展开态才不会出现「完全没效果」。
-    CGRect r = album ? [album convertRect:album.bounds toView:container]
-                     : DIFallbackAlbumFrame(container, cur);
+    // 找不到封面 / 换算后 0 宽时仍显示逐帧图（岛左侧封面区），展开态才不会「完全没效果」。
+    CGRect r = album ? [album convertRect:album.bounds toView:container] : CGRectZero;
+    if (r.size.width < 6 || r.size.height < 6 ||
+        !isfinite(r.origin.x) || !isfinite(r.origin.y)) {
+        r = DIFallbackAlbumFrame(container, cur);
+        album = nil;   // 不压一个 0 宽的系统视图，避免误伤
+    }
     anim.frame = r;
     anim.hidden = NO;
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
