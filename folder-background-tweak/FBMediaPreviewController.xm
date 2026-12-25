@@ -289,11 +289,24 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     NSBundle *bundle = [NSBundle bundleForClass:[self class]];
     UIImage *img = [UIImage imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil];
     if (!img) img = [UIImage imageNamed:name];
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     [btn setTitle:title forState:UIControlStateNormal];
-    if (img) [btn setImage:img forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor colorWithRed:0.0f green:0.48f blue:1.0f alpha:1.0f]
+               forState:UIControlStateNormal];
     btn.titleLabel.font = [UIFont systemFontOfSize:15];
-    btn.imageEdgeInsets = UIEdgeInsetsMake(0, -6, 0, 0);
+    if (img) {
+        // 图标资源是 88px 无 @2x/@3x 后缀，直接加载会被当成 88pt 巨图；
+        // 缩到 22pt 并用 AlwaysOriginal 保留原色，避免被系统 tint 成纯蓝块。
+        CGFloat side = 22.0f;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
+            initWithSize:CGSizeMake(side, side)];
+        UIImage *scaled = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [img drawInRect:CGRectMake(0, 0, side, side)];
+        }];
+        [btn setImage:[scaled imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]
+             forState:UIControlStateNormal];
+        btn.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+    }
     [btn sizeToFit];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return [[UIBarButtonItem alloc] initWithCustomView:btn];
