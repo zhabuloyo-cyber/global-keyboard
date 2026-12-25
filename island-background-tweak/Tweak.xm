@@ -587,6 +587,9 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic, weak) UIView *albumView;
 @property (nonatomic) CGFloat savedAlpha;
 @property (nonatomic) BOOL albumHidden;
+// 展开态可能同时存在多个封面 portal（紧凑态小封面 + 展开态大封面），
+// 只压一个会留下另一个没隐藏，所以按视图保存各自的原始 alpha 一起压。
+@property (nonatomic, strong) NSMapTable<UIView *, NSNumber *> *albumAlphas;
 @property (nonatomic, strong) NSString *dir;
 @property (nonatomic, strong) NSString *signature;
 @property (nonatomic) NSInteger fps;
@@ -599,6 +602,7 @@ static const char kDIFrameClipKey = 0;
 - (void)loadAsync:(CGFloat)maxSide;
 - (void)start;
 - (void)stop;
+- (void)hideAlbums:(NSArray<UIView *> *)views;
 - (void)restoreAlbum;
 @end
 
@@ -728,7 +732,33 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
     [self.link invalidate];
     self.link = nil;
 }
+// views 是本次形态需要隐藏的全部封面；不在列表里的旧封面恢复显示，
+// 列表里的视图记录一次原始 alpha 后压成 0。
+- (void)hideAlbums:(NSArray<UIView *> *)views {
+    if (!self.albumAlphas)
+        self.albumAlphas = [NSMapTable mapTableWithKeyOptions:NSMapTableWeakMemory
+                                                valueOptions:NSMapTableStrongMemory];
+    NSArray<UIView *> *old = [[self.albumAlphas keyEnumerator] allObjects] ?: @[];
+    for (UIView *v in old) {
+        if (![views containsObject:v]) {
+            NSNumber *a = [self.albumAlphas objectForKey:v];
+            v.alpha = a ? a.floatValue : 1.0;
+            [self.albumAlphas removeObjectForKey:v];
+        }
+    }
+    for (UIView *v in views) {
+        if (![self.albumAlphas objectForKey:v])
+            [self.albumAlphas setObject:@(v.alpha) forKey:v];
+        v.alpha = 0.0;
+    }
+    self.albumHidden = YES;
+}
 - (void)restoreAlbum {
+    for (UIView *v in [[self.albumAlphas keyEnumerator] allObjects] ?: @[]) {
+        NSNumber *a = [self.albumAlphas objectForKey:v];
+        v.alpha = a ? a.floatValue : 1.0;
+    }
+    [self.albumAlphas removeAllObjects];
     if (self.albumHidden && self.albumView) self.albumView.alpha = self.savedAlpha;
     self.albumHidden = NO;
 }
@@ -751,67 +781,102 @@ static void DIFrameClipReap(void) {
 }
 
 // 运行时自适应定位专辑封面：不硬编码坐标，系统布局变化时重新查找。
-// 紧凑态封面是 22x22/26x22 的 CAPortalLayer portal 视图；长按展开的大岛里
-// 封面层级更深、尺寸更大，所以放宽深度与尺寸上限，并逐级向上扩大搜索根。
-// 匹配：portal 类 > 类名含 Accessory > 类名含 Artwork/Album/Cover/Media/NowPlaying。
-static UIView * DIFindAlbumViewIn(UIView *root, UIView *container) {
+// 展开岛里往往同时存在多个封面（紧凑态小 portal + 展开态大 portal / artwork），
+// 旧版只返回「最好的一个」，于是剩下的那个封面没被隐藏；这里改为收集全部候选，
+// 每个候选带上换算到 container 的 rect，供隐藏与定位分别使用。
+static BOOL DIClassNameHas(NSString *cn, NSArray<NSString *> *keys) {
+    for (NSString *k in keys)
+        if ([cn rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+static void DICollectAlbumViewsIn(UIView *root, UIView *container,
+                                 NSMutableArray<NSDictionary *> *out) {
     static Class portalCls = Nil;
     if (!portalCls) portalCls = NSClassFromString(@"SBSystemApertureSceneElementAccessoryPortalView");
-    UIView *best = nil;
-    CGFloat bestX = CGFLOAT_MAX;
-    NSInteger bestScore = 0;
+    CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
     NSMutableArray *stack = [NSMutableArray arrayWithObject:@[root, @0]];
     NSInteger guard = 0;
-    while (stack.count && guard++ < 2500) {
+    while (stack.count && guard++ < 3000) {
         NSArray *item = [stack lastObject];
         [stack removeLastObject];
         UIView *v = item[0];
         NSInteger depth = [item[1] integerValue];
         if (depth > 10) continue;
+        if (v.tag == kDIFrameTag) continue;   // 跳过我们自己叠加的逐帧层
         NSString *cn = NSStringFromClass([v class]);
         BOOL isPortal = portalCls && [v isKindOfClass:portalCls];
-        BOOL isAccessory = [cn rangeOfString:@"Accessory" options:NSCaseInsensitiveSearch].location != NSNotFound;
-        BOOL isArtwork = ([cn rangeOfString:@"Artwork" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                         ([cn rangeOfString:@"Album" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                         ([cn rangeOfString:@"Cover" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
-                         ([cn rangeOfString:@"NowPlaying" options:NSCaseInsensitiveSearch].location != NSNotFound);
-        if (isPortal || isAccessory || isArtwork) {
+        BOOL isAccessory = DIClassNameHas(cn, @[@"Accessory", @"Portal"]);
+        BOOL isArtwork = DIClassNameHas(cn, @[@"Artwork", @"Album", @"Cover", @"NowPlaying",
+                                             @"Media", @"Thumbnail", @"Icon"]);
+        // 展开态大封面可能是裸 UIImageView（类名不带任何语义），按形状补进来。
+        BOOL isSquareImage = NO;
+        if (!isPortal && !isAccessory && !isArtwork && [v isKindOfClass:[UIImageView class]] &&
+            ((UIImageView *)v).image) {
+            CGSize s = v.bounds.size;
+            CGFloat ratio = s.width / MAX(1.0, s.height);
+            isSquareImage = (s.width >= 16 && s.height >= 16 && ratio > 0.65 && ratio < 1.55);
+        }
+        if (isPortal || isAccessory || isArtwork || isSquareImage) {
             CGSize s = v.bounds.size;
             // 注意不能用 alpha 过滤：我们自己会把选中的封面 alpha 压成 0，
-            // 一旦按 alpha>0 排除，下次布局就再也找不到它，逐帧层会被判定为
-            // 「封面丢失」而退回兜底位置、旧封面还会被 restore 回来，表现为逐帧图消失。
+            // 一旦按 alpha>0 排除，下次布局就再也找不到它。
             if (s.width > 4 && s.height > 4 && s.width < 220 && s.height < 220 &&
                 ![v isHidden]) {
                 CGRect r = [v convertRect:v.bounds toView:container];
                 // 展开/收起动画里未激活的 portal 会被 transform 压成 0 宽；
-                // 只认换算后确实有面积、且落在岛区域内的候选，否则逐帧层会变成 0 宽看不见。
-                if (r.size.width < 6 || r.size.height < 6 ||
-                    !isfinite(r.origin.x) || !isfinite(r.origin.y)) continue;
-                if (r.origin.x < -60 || r.origin.x > container.bounds.size.width + 60) continue;
-                NSInteger score = isPortal ? 3 : (isAccessory ? 2 : 1);
-                if (score > bestScore || (score == bestScore && r.origin.x < bestX)) {
-                    bestScore = score;
-                    bestX = r.origin.x;
-                    best = v;
+                // 只认换算后确实有面积、且落在岛区域内的候选。
+                if (r.size.width >= 6 && r.size.height >= 6 &&
+                    isfinite(r.origin.x) && isfinite(r.origin.y) &&
+                    r.origin.x >= -60 && r.origin.x <= cw + 60) {
+                    // 完全落在容器内的候选才能用来定位逐帧层，否则换算结果会错位。
+                    BOOL inside = (r.origin.x >= -2 && r.origin.y >= -2 &&
+                                   r.origin.x + r.size.width <= cw + 2 &&
+                                   r.origin.y + r.size.height <= ch + 2);
+                    NSInteger score = isPortal ? 3 : (isAccessory ? 2 : (isArtwork ? 1 : 0));
+                    CGFloat area = r.size.width * r.size.height;
+                    // 语义明确的封面都压；裸 UIImageView（可能是岛上的小图标）只在
+                    // 落在容器左侧封面区且够大时才压，避免误伤电量/状态图标。
+                    BOOL hide = (score >= 2) || (score == 1 && area >= 100) ||
+                                (isSquareImage && inside && area >= 400 &&
+                                 r.origin.x <= cw * 0.45);
+                    [out addObject:@{@"v": v, @"r": [NSValue valueWithCGRect:r],
+                                     @"score": @(score), @"inside": @(inside),
+                                     @"hide": @(hide), @"area": @(area)}];
                 }
             }
         }
         for (UIView *sub in v.subviews) [stack addObject:@[sub, @(depth + 1)]];
     }
-    return best;
 }
-static UIView * DIFindAlbumView(UIView *container) {
-    UIView *v = DIFindAlbumViewIn(container, container);
-    if (v) return v;
-    // 展开态内容可能挂在 container 之外的兄弟分支，逐级向上扩大搜索范围
+static NSArray<NSDictionary *> * DIFindAlbumViews(UIView *container) {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    DICollectAlbumViewsIn(container, container, out);
     UIView *p = container.superview;
     NSInteger guard = 0;
-    while (p && guard++ < 4) {
-        v = DIFindAlbumViewIn(p, container);
-        if (v) return v;
+    while (p && guard++ < 4) {   // 展开态内容可能挂在 container 之外的兄弟分支
+        DICollectAlbumViewsIn(p, container, out);
         p = p.superview;
     }
-    return nil;
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    NSMutableArray<NSDictionary *> *uniq = [NSMutableArray array];
+    for (NSDictionary *info in out) {
+        NSValue *k = [NSValue valueWithNonretainedObject:info[@"v"]];
+        if ([seen containsObject:k]) continue;
+        [seen addObject:k];
+        [uniq addObject:info];
+    }
+    // 排序：容器内 > score 高 > 面积大 > 靠左。第一个就是逐帧层的定位基准。
+    [uniq sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        BOOL ia = [a[@"inside"] boolValue], ib = [b[@"inside"] boolValue];
+        if (ia != ib) return ia ? NSOrderedAscending : NSOrderedDescending;
+        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
+        if (sa != sb) return (sa > sb) ? NSOrderedAscending : NSOrderedDescending;
+        CGFloat aa = [a[@"area"] floatValue], ab = [b[@"area"] floatValue];
+        if (fabs(aa - ab) > 1.0) return (aa > ab) ? NSOrderedAscending : NSOrderedDescending;
+        CGFloat xa = CGRectGetMinX([a[@"r"] CGRectValue]), xb = CGRectGetMinX([b[@"r"] CGRectValue]);
+        return (xa < xb) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return uniq;
 }
 
 // 找不到系统封面时的兜底位置：岛左侧的封面区域（实测紧凑态 8,15.33,26,22）。
@@ -840,12 +905,28 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         healed = YES;
     }
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
-    UIView *album = enabled ? DIFindAlbumView(container) : nil;
+    NSArray<NSDictionary *> *infos = enabled ? DIFindAlbumViews(container) : @[];
+    NSDictionary *primary = nil;
+    for (NSDictionary *info in infos) {   // 只用落在容器内的候选定位，展开态才不会错位
+        if ([info[@"inside"] boolValue]) { primary = info; break; }
+    }
+    UIView *album = primary[@"v"];
+    CGRect r = primary ? [primary[@"r"] CGRectValue] : CGRectZero;
     // 展开动画期间系统可能暂时把封面移出层级；沿用上一次的封面，避免逐帧图闪没。
     if (!album && clip && clip.albumView && clip.albumView.superview &&
         clip.albumView.bounds.size.width > 4 && ![clip.albumView isHidden]) {
         album = clip.albumView;
+        r = [album convertRect:album.bounds toView:container];
     }
+    // 展开岛里可能有多个封面（小 portal + 大 artwork），全部隐藏，避免漏掉一个。
+    NSMutableArray<UIView *> *hideViews = [NSMutableArray array];
+    for (NSDictionary *info in infos) {
+        if (hideViews.count >= 8) break;
+        if (![info[@"hide"] boolValue]) continue;
+        UIView *v = info[@"v"];
+        if (v && ![hideViews containsObject:v]) [hideViews addObject:v];
+    }
+    if (album && ![hideViews containsObject:album]) [hideViews addObject:album];
 
     if (!enabled) {
         if (clip) { [clip stop]; [clip restoreAlbum]; }
@@ -873,24 +954,24 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     if (anim.hidden) healed = YES;
 
     if (clip.albumView && clip.albumView != album) [clip restoreAlbum];
-    if (album) {
-        clip.albumView = album;
-        if (!clip.albumHidden) { clip.savedAlpha = album.alpha; clip.albumHidden = YES; }
-        if (album.alpha > 0.001) healed = YES;   // 系统把封面 alpha 重设回来了
-        album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次都压住
-    }
+    NSNumber *saved = album ? [clip.albumAlphas objectForKey:album] : nil;
+    clip.albumView = album;
+    clip.savedAlpha = saved ? saved.floatValue : (album ? album.alpha : 1.0);
+    for (UIView *v in hideViews) if (v.alpha > 0.001) healed = YES;  // 系统把封面 alpha 重设回来了
+    [clip hideAlbums:hideViews];   // 每个封面按各自原始 alpha 一起压住，系统布局重设也会再压
 
-    // 找不到封面 / 换算后 0 宽时仍显示逐帧图（岛左侧封面区），展开态才不会「完全没效果」。
-    CGRect r = album ? [album convertRect:album.bounds toView:container] : CGRectZero;
-    if (r.size.width < 6 || r.size.height < 6 ||
-        !isfinite(r.origin.x) || !isfinite(r.origin.y)) {
-        r = DIFallbackAlbumFrame(container, cur);
-        album = nil;   // 不压一个 0 宽的系统视图，避免误伤
-    }
+    // 找不到封面 / 换算后不落在容器内时用兜底位置，展开态才不会「完全没效果」或错位。
+    CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
+    BOOL inside = (r.size.width >= 6 && r.size.height >= 6 &&
+                   isfinite(r.origin.x) && isfinite(r.origin.y) &&
+                   r.origin.x >= -2 && r.origin.y >= -2 &&
+                   r.origin.x + r.size.width <= cw + 2 &&
+                   r.origin.y + r.size.height <= ch + 2);
+    if (!inside) r = DIFallbackAlbumFrame(container, cur);
     anim.frame = r;
     anim.hidden = NO;
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
-    CGFloat cr = album ? album.layer.cornerRadius : 0;
+    CGFloat cr = (inside && album) ? album.layer.cornerRadius : 0;
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
     NSString *sig = DIFrameSignatureCached(dir);
