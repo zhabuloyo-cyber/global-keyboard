@@ -1,0 +1,63 @@
+name: Build IslandBackground (fast)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner label'
+        required: false
+        default: 'macos-15-intel'
+        type: string
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Theos and SDKs (no Homebrew)
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          rm -rf "$THEOS"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk iPhoneOS14.5.sdk
+          mkdir -p "$THEOS/sdks"
+          cp -R /tmp/sdks/iPhoneOS16.5.sdk /tmp/sdks/iPhoneOS14.5.sdk "$THEOS/sdks/"
+          curl -fsSL -o "$THEOS/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x "$THEOS/bin/ldid"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          "$THEOS/bin/ldid" 2>&1 | head -3 || true
+
+      - name: Add Preferences.framework to latest SDK
+        run: |
+          set -e
+          SDKS="$HOME/theos/sdks"
+          LATEST="$SDKS/iPhoneOS16.5.sdk"
+          SRC="$SDKS/iPhoneOS14.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+          test -f "$SRC/Preferences.tbd"
+          rm -rf "$LATEST/System/Library/Frameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/Frameworks/Preferences.framework"
+          rm -rf "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          test -f "$LATEST/System/Library/Frameworks/Preferences.framework/Preferences.tbd"
+
+      - name: Build rootless deb
+        run: |
+          set -e
+          export THEOS_SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk"
+          echo "THEOS_SDK=$THEOS_SDK"
+          cd island-background-tweak
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -l packages/
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IslandBackground-rootless-fast
+          path: island-background-tweak/packages/*.deb
+          if-no-files-found: error
