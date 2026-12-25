@@ -73,6 +73,11 @@ static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
 static NSString * const kDIFrameBlobType = @"com.songpihuadan.islandbg.frames";
 static NSString * const kDIRemoteStateType = @"com.songpihuadan.islandbg.remote";
 static NSString * const kDIRemoteBundle  = @"com.apple.MediaRemoteUI";
+// 0.0.23：generalPasteboard 会被设备上的其它进程周期性清空（实测 Telegram 文本覆盖），
+// 配置/帧包/状态一律改走「共享文件 + Darwin 通知」，generalPasteboard 只作设置面板入口与兜底。
+static NSString * const kDIRemoteAliveNotify = @"com.songpihuadan.islandbg.remote.alive";
+static NSString * const kDISharedDirPath  = @"/var/mobile/Library/IslandBackground/shared";
+static NSTimeInterval sDIRemoteAliveUntil = 0;   // 由远端心跳通知刷新
 static BOOL DIRemoteReportedAlive(void);
 static NSString * DIFrameDirForKind(DIIslandKind kind) {
     return [kDIFrameRoot stringByAppendingPathComponent:
@@ -246,6 +251,66 @@ static NSString * DICachePath(void) {
     return [dir stringByAppendingPathComponent:@"di_islandbg_cfg.json"];
 }
 
+// SpringBoard 与 MediaRemoteUI 都被注入同一个 dylib，路径视图一致；
+// /var/mobile/Library/IslandBackground 是 777，进程内可直接读写。
+static NSString * DISharedPath(NSString *name) {
+    return [kDISharedDirPath stringByAppendingPathComponent:name];
+}
+static void DIEnsureSharedDir(void) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kDISharedDirPath
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+}
+static NSData * DISharedData(NSString *name) {
+    return [NSData dataWithContentsOfFile:DISharedPath(name)];
+}
+static BOOL DIWriteSharedData(NSString *name, NSData *d) {
+    if (!d) return NO;
+    DIEnsureSharedDir();
+    return [d writeToFile:DISharedPath(name) atomically:YES];
+}
+static NSString * DISharedString(NSString *name) {
+    NSData *d = DISharedData(name);
+    return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+}
+static BOOL DIWriteSharedString(NSString *name, NSString *s) {
+    return DIWriteSharedData(name, [s dataUsingEncoding:NSUTF8StringEncoding]);
+}
+// 用户复制的普通文本会顶掉 item 0，我们的配置 string 可能在第 N 个 item，
+// 只看 pasteboard.string 会永远读不到、然后反复 addItems 让剪贴板膨胀。
+static NSString * DIGeneralConfigString(void) {
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    NSString *raw = pb.string;
+    if ([raw hasPrefix:kDIPrefix]) return raw;
+    for (NSDictionary *item in pb.items) {
+        id v = item[@"public.utf8-plain-text"];
+        NSString *s = [v isKindOfClass:[NSString class]] ? v : nil;
+        if ([s hasPrefix:kDIPrefix]) return s;
+    }
+    return nil;
+}
+// generalPasteboard 被清空后，用 addItems: 把配置补回去，不覆盖用户刚复制的内容。
+static void DIEnsureGeneralConfig(void) {
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    if (DIGeneralConfigString()) return;
+    NSData *cached = DISharedData(@"config.json") ?: [NSData dataWithContentsOfFile:DICachePath()];
+    if (!cached) return;
+    NSString *s = [[NSString alloc] initWithData:cached encoding:NSUTF8StringEncoding];
+    if (!s) return;
+    NSDictionary *check = [NSJSONSerialization JSONObjectWithData:cached options:0 error:nil];
+    if (![check isKindOfClass:[NSDictionary class]]) return;
+    [pb addItems:@[@{@"public.utf8-plain-text": [kDIPrefix stringByAppendingString:s]}]];
+    DILog(@"general pasteboard config restored");
+}
+// 帧包 item 被冲掉时，用共享文件里的缓存直接补回（不重新解码 PNG）。
+static void DIEnsureGeneralFrameBlob(void) {
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    for (NSDictionary *item in pb.items) if (item[kDIFrameBlobType]) return;
+    NSData *blob = DISharedData(@"frames.bin");
+    if (!blob) return;
+    [pb addItems:@[@{kDIFrameBlobType: blob}]];
+    DILog(@"general pasteboard frame blob restored (%lu bytes)", (unsigned long)blob.length);
+}
+
 // 旧版相册选择器以 base64 传视频；文件名带版本标识，避免新视频覆盖旧文件后 AVPlayer 仍持有旧内容。
 static NSString * DICacheVideoPath(NSString *token) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
@@ -306,8 +371,8 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 - (void)reload {
     NSDictionary *cfg = nil;
 
-    // 1) 剪贴板通道（供设置面板使用；普通文字内容不会命中前缀）
-    NSString *raw = [UIPasteboard generalPasteboard].string;
+    // 1) generalPasteboard（设置面板入口；命中即同步到共享文件，之后不再依赖它）
+    NSString *raw = DIGeneralConfigString();
     if ([raw hasPrefix:kDIPrefix]) {
         NSData *d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
         if (d) {
@@ -315,7 +380,16 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             if ([c isKindOfClass:[NSDictionary class]]) {
                 cfg = c;
                 [d writeToFile:DICachePath() atomically:YES];
+                DIWriteSharedData(@"config.json", d);
             }
+        }
+    }
+    // 1.5) 共享文件（0.0.23 主通道：剪贴板被别的进程清空后仍可读到配置）
+    if (!cfg) {
+        NSData *shared = DISharedData(@"config.json");
+        if (shared) {
+            NSDictionary *c = [NSJSONSerialization JSONObjectWithData:shared options:0 error:nil];
+            if ([c isKindOfClass:[NSDictionary class]]) cfg = c;
         }
     }
     // 2) 本地缓存（防止用户复制别的文字后配置丢失）
@@ -1022,16 +1096,9 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，展开态封面由
     // _UIScenePresentationView → _UIContextLayerHostView 的 CALayerHost 整块跨进程渲染，
     // SpringBoard 侧既压不到、也拿不到封面子 layer 的坐标。
-    // 因此不再猜测位置/尺寸，改为由设置面板的三个参数目视对齐：
-    // 以封面中心为准按 FrameExpandScale 缩放，再按 FrameExpandOffsetX/Y 平移。
-    if (cur == DIIslandExpanded && valid) {
-        CGFloat base = MAX(r.size.width, r.size.height);
-        CGFloat side = MIN(240.0f, MAX(8.0f, base * st.frameExpandScale));
-        CGPoint c = CGPointMake(r.origin.x + r.size.width / 2.0f + st.frameExpandOffsetX,
-                                r.origin.y + r.size.height / 2.0f + st.frameExpandOffsetY);
-        r = CGRectMake(c.x - side / 2.0f, c.y - side / 2.0f, side, side);
-        inside = NO;
-    }
+    // 0.0.23：展开态大封面由 MediaRemoteUI 远端接管，0.0.19 的放大/偏移三个参数
+    // 彻底停用。用户曾把 FrameExpandScale 调到 2.89，会叠出 75x75 错位方块；
+    // 这里即便远端心跳暂时没到，也只用原始封面 rect，绝不再放大或平移。
     anim.frame = r;
     anim.hidden = NO;
     anim.opaque = NO;
@@ -1389,37 +1456,54 @@ static BOOL DIInRemoteUI(void) {
     return [[[NSProcessInfo processInfo] processName] isEqualToString:@"MediaRemoteUI"];
 }
 
-// 远端进程在剪贴板留一个短状态 item，SpringBoard 侧据此判断「远端已接管」，
-// 也方便主机侧探针直接确认 hook 是否生效、帧数多少、定位在哪。
+// 0.0.23：远端心跳用 Darwin 通知，状态写共享文件，不再依赖 generalPasteboard。
+static void DIRemoteHeartbeat(void) {
+    notify_post([kDIRemoteAliveNotify UTF8String]);
+}
 static BOOL DIRemoteReportedAlive(void) {
-    for (NSDictionary *item in [UIPasteboard generalPasteboard].items)
-        if (item[kDIRemoteStateType]) return YES;
-    return NO;
+    if ([NSDate timeIntervalSinceReferenceDate] < sDIRemoteAliveUntil) return YES;
+    // 共享文件兜底：远端至少注入过（心跳还没到 / 通知丢失时不至于误判）
+    NSString *s = DISharedString(@"remote.txt");
+    return s.length > 0;
+}
+static void DIRemoteWriteStatus(NSString *s) {
+    DIWriteSharedString(@"remote.txt", s);
+    // 诊断用，主机侧探针可读；即使被清空也不影响 alive 判定
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    for (NSDictionary *item in pb.items)
+        if (item[kDIRemoteStateType]) return;
+    [pb addItems:@[@{kDIRemoteStateType: s}]];
 }
 static void DIRemoteReportLoaded(void) {
-    [[UIPasteboard generalPasteboard] addItems:@[@{kDIRemoteStateType: @"LOADED"}]];
-    DILog(@"remote process loaded");
+    DIRemoteWriteStatus(@"LOADED");
+    DIRemoteHeartbeat();
+    DILog(@"remote process loaded (shared file + heartbeat)");
 }
 static void DIRemoteReport(UIView *host, CGRect r, NSUInteger frames) {
-    static BOOL reported = NO;
-    if (reported) return;
+    static NSString *last = nil;
     NSString *s = [NSString stringWithFormat:@"OK|%@|%@|%lu",
                    [host class], NSStringFromCGRect(r), (unsigned long)frames];
-    [[UIPasteboard generalPasteboard] addItems:@[@{kDIRemoteStateType: s}]];
-    reported = YES;
+    if ([s isEqualToString:last]) return;
+    last = [s copy];
+    DIRemoteWriteStatus(s);
+    DIRemoteHeartbeat();
     DILog(@"remote status reported %@", s);
 }
 static CGFloat const kDIRemoteMinSide = 34.0f;  // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
 
 static NSDictionary * DIRemoteConfig(void) {
-    NSString *raw = [UIPasteboard generalPasteboard].string;
-    if (![raw hasPrefix:kDIPrefix]) return nil;
-    NSData *d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *d = DISharedData(@"config.json");
+    if (!d) {
+        NSString *raw = DIGeneralConfigString();
+        if ([raw hasPrefix:kDIPrefix])
+            d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    if (!d) return nil;
     NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
     return [c isKindOfClass:[NSDictionary class]] ? c : nil;
 }
 
-// SpringBoard 侧：给素材目录签发 sandbox extension，token 塞进配置剪贴板。
+// SpringBoard 侧：给素材目录签发 sandbox extension，token 写进共享配置。
 static void DIPublishFrameSandboxToken(void) {
     typedef char *(*IssueFn)(const char *, const char *, uint32_t);
     IssueFn issue = (IssueFn)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
@@ -1428,28 +1512,32 @@ static void DIPublishFrameSandboxToken(void) {
     if (!tok) return;
     NSString *token = [NSString stringWithUTF8String:tok] ?: @"";
     free(tok);
-    NSString *raw = [UIPasteboard generalPasteboard].string;
-    if (![raw hasPrefix:kDIPrefix]) return;
-    NSMutableDictionary *c = [NSJSONSerialization JSONObjectWithData:
-        [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding]
-        options:NSJSONReadingMutableContainers error:nil];
+    NSData *base = DISharedData(@"config.json") ?: [NSData dataWithContentsOfFile:DICachePath()];
+    NSMutableDictionary *c = base ? [NSJSONSerialization JSONObjectWithData:base
+        options:NSJSONReadingMutableContainers error:nil] : nil;
     if (![c isKindOfClass:[NSMutableDictionary class]]) return;
     if ([c[@"SbxToken"] isEqualToString:token]) return;
     c[@"SbxToken"] = token;
     NSData *d = [NSJSONSerialization dataWithJSONObject:c options:0 error:nil];
-    if (d) [UIPasteboard generalPasteboard].string =
-        [kDIPrefix stringByAppendingString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]];
+    if (d) DIWriteSharedData(@"config.json", d);
     DILog(@"frame sandbox token published (%lu chars)", (unsigned long)token.length);
 }
 
-// 兜底通道：SpringBoard 把展开岛组的帧缩到 96px，打包成一个剪贴板 item。
-// sandbox token 万一失效，远端也能播帧（读一次后常驻内存，不再依赖剪贴板）。
+// 0.0.23 主通道：SpringBoard 把展开岛组的帧缩到 96px 打包写进共享文件 frames.bin，
+// generalPasteboard 只作为「远端读不到文件」时的兜底（用 addItems 追加，绝不清空用户内容）。
 static void DIPublishFrameBlob(void) {
     DIState *st = [DIState shared];
     NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
     NSArray *paths = DIFramePaths(dir);
     if (paths.count == 0) return;
-    // 缩略解码放后台，避免主线程卡住岛布局动画；剪贴板写入回主线程。
+    static NSString *lastSig = nil;
+    NSString *sig = [NSString stringWithFormat:@"%@|%@", dir, DIFrameSignatureCached(dir) ?: @""];
+    if ([sig isEqualToString:lastSig] && DISharedData(@"frames.bin")) {
+        DIEnsureGeneralFrameBlob();
+        return;
+    }
+    lastSig = [sig copy];
+    // 缩略解码放后台，避免主线程卡住岛布局动画；文件与剪贴板写入回主线程。
     NSArray *snapshot = [paths copy];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSMutableData *blob = [NSMutableData data];
@@ -1463,58 +1551,39 @@ static void DIPublishFrameBlob(void) {
             if (len) [blob appendData:png];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            UIPasteboard *pb = [UIPasteboard generalPasteboard];
-            NSString *cfg = pb.string;
-            // setString: 会清空 items；之前帧包把配置 string 挤掉后，
-            // 沙盒 token 就再也写不进去。这里从本地缓存把配置补回来。
-            if (![cfg hasPrefix:kDIPrefix]) {
-                NSData *cached = [NSData dataWithContentsOfFile:DICachePath()];
-                NSString *s = cached ? [[NSString alloc] initWithData:cached encoding:NSUTF8StringEncoding] : nil;
-                if (s) cfg = [kDIPrefix stringByAppendingString:s];
-            }
-            NSMutableArray *items = [NSMutableArray array];
-            BOOL hasCfg = NO;
-            for (NSDictionary *old in pb.items) {
-                NSMutableDictionary *keep = [NSMutableDictionary dictionary];
-                for (NSString *k in [old allKeys]) {
-                    if ([k isEqualToString:kDIFrameBlobType]) continue;
-                    keep[k] = old[k];
-                    if ([k isEqualToString:@"public.utf8-plain-text"]) hasCfg = YES;
-                }
-                if (keep.count) [items addObject:keep];
-            }
-            if (!hasCfg && [cfg hasPrefix:kDIPrefix])
-                [items insertObject:@{@"public.utf8-plain-text": cfg} atIndex:0];
-            [items addObject:@{kDIFrameBlobType: blob}];
-            pb.items = items;
-            DILog(@"frame blob published %lu frames %lu bytes",
+            DIWriteSharedData(@"frames.bin", blob);
+            DIEnsureGeneralConfig();
+            DIEnsureGeneralFrameBlob();
+            DILog(@"frame blob published (shared file) %lu frames %lu bytes",
                   (unsigned long)n, (unsigned long)blob.length);
         });
     });
 }
 
 static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
-    for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
-        id v = item[kDIFrameBlobType];
-        if (![v isKindOfClass:[NSData class]]) continue;
-        NSData *blob = v;
-        const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
-        NSUInteger L = blob.length;
-        if (L < 4) return nil;
-        uint32_t n; memcpy(&n, p, 4); p += 4;
-        if (n > 2000) return nil;
-        NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n];
-        for (uint32_t i = 0; i < n; i++) {
-            if ((NSUInteger)(p - base) + 4 > L) break;
-            uint32_t len; memcpy(&len, p, 4); p += 4;
-            if (len == 0 || (NSUInteger)(p - base) + len > L) break;
-            UIImage *im = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO]];
-            if (im) [imgs addObject:im];
-            p += len;
+    NSData *blob = DISharedData(@"frames.bin");
+    if (!blob) {
+        for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
+            id v = item[kDIFrameBlobType];
+            if ([v isKindOfClass:[NSData class]]) { blob = v; break; }
         }
-        return imgs;
     }
-    return nil;
+    if (!blob) return nil;
+    const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
+    NSUInteger L = blob.length;
+    if (L < 4) return nil;
+    uint32_t n; memcpy(&n, p, 4); p += 4;
+    if (n > 2000) return nil;
+    NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n];
+    for (uint32_t i = 0; i < n; i++) {
+        if ((NSUInteger)(p - base) + 4 > L) break;
+        uint32_t len; memcpy(&len, p, 4); p += 4;
+        if (len == 0 || (NSUInteger)(p - base) + len > L) break;
+        UIImage *im = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO]];
+        if (im) [imgs addObject:im];
+        p += len;
+    }
+    return imgs;
 }
 
 static void DIConsumeFrameSandboxToken(void) {
@@ -1633,6 +1702,7 @@ static void DIRemoteSetup(void) {
     });
     NSTimer *t = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) {
         DIRemoteTick();
+        DIRemoteHeartbeat();   // 0.0.23：Darwin 心跳，SpringBoard 据此停用本地放大层
     }];
     [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }
@@ -1667,6 +1737,7 @@ static void DIRemoteSetup(void) {
     }
     %init(DISpringBoard);
     DILog(@"loaded");
+    DIEnsureSharedDir();
     // 预建逐帧目录，用户把 PNG 序列丢进去即可，设置里打开对应开关就生效。
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
@@ -1683,6 +1754,13 @@ static void DIRemoteSetup(void) {
         DIKeepAliveTick();
         DIPublishFrameSandboxToken();
         DIPublishFrameBlob();
+    });
+    // 远端心跳：MediaRemoteUI 每秒 post 一次，SpringBoard 据此认为「远端已接管」，
+    // 完全不依赖剪贴板（0.0.22 的状态 item 会被别的复制操作冲掉）。
+    int aliveTok = 0;
+    notify_register_dispatch([kDIRemoteAliveNotify UTF8String], &aliveTok,
+                             dispatch_get_main_queue(), ^(int state) {
+        sDIRemoteAliveUntil = [NSDate timeIntervalSinceReferenceDate] + 6.0;
     });
 
     // 形态快速检测：展开岛 <-> 紧凑岛切换在 0.2s 内响应
@@ -1709,10 +1787,19 @@ static void DIRemoteSetup(void) {
         if (type.integerValue == AVAudioSessionInterruptionTypeEnded) DIKeepAliveTick();
     }];
 
-    // 给 MediaRemoteUI 进程准备帧素材通道（token + 剪贴板帧包）
+    // 剪贴板自愈：设备上有进程会周期性清空 generalPasteboard（实测 Telegram 文本），
+    // 每 5 秒把配置 string 与帧包用 addItems: 补回去，不覆盖用户复制的内容。
+    NSTimer *heal = [NSTimer timerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *t) {
+        DIEnsureGeneralConfig();
+        DIEnsureGeneralFrameBlob();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:heal forMode:NSRunLoopCommonModes];
+
+    // 给 MediaRemoteUI 进程准备帧素材通道（共享文件为主，剪贴板兜底）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         DIPublishFrameSandboxToken();
         DIPublishFrameBlob();
+        DIEnsureGeneralConfig();
     });
 }

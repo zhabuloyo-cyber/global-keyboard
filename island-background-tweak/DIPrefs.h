@@ -43,9 +43,34 @@ static inline NSString * DIPrefsCachePath(void) {
     return [dir stringByAppendingPathComponent:@"di_islandbg_cfg.json"];
 }
 
-// 只读剪贴板里的配置（不读缓存）
+// 0.0.23：共享配置文件（SpringBoard 与 MediaRemoteUI 注入进程同路径视图）。
+// 设置面板是沙盒 App，写这个路径可能被拒；失败无害，SpringBoard 收到通知后会自己同步。
+static inline NSString * DIPrefsSharedConfigPath(void) {
+    return @"/var/mobile/Library/IslandBackground/shared/config.json";
+}
+static inline void DIPrefsWriteShared(NSData *json) {
+    if (!json) return;
+    NSString *dir = @"/var/mobile/Library/IslandBackground/shared";
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    [json writeToFile:DIPrefsSharedConfigPath() atomically:YES];
+}
+
+// 只读剪贴板里的配置（不读缓存）。配置 string 可能被 SpringBoard 自愈追加到
+// 第 N 个 item，用户复制的文本占着 item 0，所以遍历所有 item 找前缀。
+static inline NSString * DIPrefsGeneralConfigString(void) {
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    NSString *raw = pb.string;
+    if ([raw hasPrefix:kDIPrefix]) return raw;
+    for (NSDictionary *item in pb.items) {
+        id v = item[@"public.utf8-plain-text"];
+        NSString *s = [v isKindOfClass:[NSString class]] ? v : nil;
+        if ([s hasPrefix:kDIPrefix]) return s;
+    }
+    return nil;
+}
 static inline NSDictionary * DIPrefsReadClipboardConfig(void) {
-    NSString *raw = [UIPasteboard generalPasteboard].string;
+    NSString *raw = DIPrefsGeneralConfigString();
     if (!raw || ![raw hasPrefix:kDIPrefix]) return nil;
     NSData *d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
     if (!d) return nil;
@@ -53,13 +78,19 @@ static inline NSDictionary * DIPrefsReadClipboardConfig(void) {
     return [cfg isKindOfClass:[NSDictionary class]] ? cfg : nil;
 }
 
-// 读配置：剪贴板优先（命中即更新缓存），否则读缓存
+// 读配置：generalPasteboard > 共享文件 > 本地缓存
 static inline NSDictionary * DIPrefsReadConfig(void) {
     NSDictionary *cfg = DIPrefsReadClipboardConfig();
     if (cfg) {
         NSData *d = [NSJSONSerialization dataWithJSONObject:cfg options:0 error:nil];
         [d writeToFile:DIPrefsCachePath() atomically:YES];
+        DIPrefsWriteShared(d);
         return cfg;
+    }
+    NSData *shared = [NSData dataWithContentsOfFile:DIPrefsSharedConfigPath()];
+    if (shared) {
+        NSDictionary *c = [NSJSONSerialization JSONObjectWithData:shared options:0 error:nil];
+        if ([c isKindOfClass:[NSDictionary class]]) return c;
     }
     NSData *cached = [NSData dataWithContentsOfFile:DIPrefsCachePath()];
     if (cached) {
@@ -88,6 +119,7 @@ static inline BOOL DIPrefsWriteConfig(NSDictionary *cfg) {
     NSString *s = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     [UIPasteboard generalPasteboard].string = [kDIPrefix stringByAppendingString:s];
     [json writeToFile:DIPrefsCachePath() atomically:YES];
+    DIPrefsWriteShared(json);
     return YES;
 }
 
