@@ -14,6 +14,7 @@
 //
 //  配置字段： Enabled / DimAlpha / HideCurtain
 //            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
+//            / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded} / FrameGroup{Compact,Expanded}
 //  紧凑岛与展开岛各一套，专属字段缺失时 SpringBoard 回退到旧全局字段。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。

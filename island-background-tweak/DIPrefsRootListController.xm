@@ -91,6 +91,85 @@ static const char kDIInjectedIconKey = 'F';
 }
 @end
 
+// 逐帧组选择页：列出 frames/<岛>/ 下的子文件夹，每组是一套逐帧图。
+@interface DIFrameGroupController : UITableViewController
+@property (nonatomic) NSInteger island;          // 0 紧凑岛 / 1 展开岛
+@property (nonatomic, copy) NSString *islandName;
+@property (nonatomic, copy) NSString *rootDir;
+@property (nonatomic, strong) NSArray<NSString *> *groups;
+@property (nonatomic, copy) NSString *selected;
+- (instancetype)initWithIsland:(NSInteger)island;
+@end
+
+@implementation DIFrameGroupController
+- (instancetype)initWithIsland:(NSInteger)island {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        _island = island;
+        _islandName = (island == 1) ? @"展开岛" : @"紧凑岛";
+        _rootDir = [NSString stringWithFormat:@"%@/frames/%@", kDIMediaDir, _islandName];
+        self.title = [NSString stringWithFormat:@"%@ · 逐帧组", _islandName];
+        self.navigationItem.rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                          target:self action:@selector(done:)];
+    }
+    return self;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self reload];
+}
+- (void)reload {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *names = [fm contentsOfDirectoryAtPath:self.rootDir error:nil] ?: @[];
+    NSMutableArray *groups = [NSMutableArray array];
+    for (NSString *n in names) {
+        if ([n hasPrefix:@"."]) continue;
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:[self.rootDir stringByAppendingPathComponent:n] isDirectory:&isDir] && isDir)
+            [groups addObject:n];
+    }
+    [groups sortUsingSelector:@selector(localizedStandardCompare:)];
+    self.groups = groups;
+    NSString *key = (self.island == 1) ? @"FrameGroupExpanded" : @"FrameGroupCompact";
+    id v = DIPrefsReadConfig()[key];
+    NSString *sel = [v isKindOfClass:[NSString class]] ? v : nil;
+    self.selected = (sel.length && [groups containsObject:sel]) ? sel : groups.firstObject;
+    [self.tableView reloadData];
+}
+- (void)done:(id)sender { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec {
+    return (NSInteger)self.groups.count;
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec {
+    return @"每个子文件夹是一组逐帧图，选中后立刻生效";
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
+    return [NSString stringWithFormat:@"目录：%@\n把 PNG/JPG 按文件名顺序放进子文件夹即可新增一组。", self.rootDir];
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"g"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"g"];
+    NSString *n = self.groups[(NSUInteger)ip.row];
+    c.textLabel.text = n;
+    NSString *p = [self.rootDir stringByAppendingPathComponent:n];
+    NSArray *fs = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:nil] ?: @[];
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个文件", (unsigned long)fs.count];
+    c.accessoryType = [n isEqualToString:self.selected] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSString *n = self.groups[(NSUInteger)ip.row];
+    NSMutableDictionary *cfg = DIPrefsMutableConfig();
+    cfg[(self.island == 1) ? @"FrameGroupExpanded" : @"FrameGroupCompact"] = n;
+    if (DIPrefsWriteConfig(cfg)) DIPrefsNotify();
+    self.selected = n;
+    [tv reloadData];
+}
+@end
+
 @interface DIPrefsRootListController : PSListController
 @end
 
@@ -152,7 +231,17 @@ static UIImage * DIRowIcon(NSString *name) {
     }
 }
 
-#pragma mark - 逐帧图目录
+#pragma mark - 逐帧图目录 / 选组
+
+- (void)selectCompactFrameGroup:(id)sender { [self selectFrameGroupForIsland:0]; }
+- (void)selectExpandedFrameGroup:(id)sender { [self selectFrameGroupForIsland:1]; }
+
+- (void)selectFrameGroupForIsland:(NSInteger)island {
+    DIFrameGroupController *vc = [[DIFrameGroupController alloc] initWithIsland:island];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
+}
 
 - (void)openCompactFrameFolder:(id)sender { [self openFrameFolderForIsland:0]; }
 - (void)openExpandedFrameFolder:(id)sender { [self openFrameFolderForIsland:1]; }
@@ -168,7 +257,7 @@ static UIImage * DIRowIcon(NSString *name) {
         if (success) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"逐帧图目录"
-                message:[NSString stringWithFormat:@"把 PNG 逐帧图按文件名顺序放进：\n%@\n文件名会用自然排序，例如 001.png、002.png……\n（未检测到 Filza 时请手动用文件管理器进入）", path]
+                message:[NSString stringWithFormat:@"在下面目录里建「子文件夹」，每个子文件夹放一组 PNG 逐帧图：\n%@\n例如 %@/噜噜9/001.png、002.png……\n回到设置里用「选择逐帧组」切换。", path, path]
                 preferredStyle:UIAlertControllerStyleAlert];
             [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
             [weakSelf presentViewController:ac animated:YES completion:nil];

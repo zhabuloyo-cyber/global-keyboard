@@ -1,8 +1,8 @@
 Package: com.songpihuadan.islandbg
 Name: 怂皮花蛋的灵动岛
-Version: 0.0.8
+Version: 0.0.9
 Architecture: iphoneos-arm64e
-Description: 灵动岛视频背景 - 紧凑岛/展开岛独立背景 + 逐帧专辑图 + 静音不打断，怂皮花蛋出品
+Description: 灵动岛视频背景 - 紧凑岛/展开岛独立背景 + 子文件夹逐帧组 + 静音不打断，怂皮花蛋出品
 Maintainer: 怂皮花蛋
 Author: 怂皮花蛋
 Section: Tweaks

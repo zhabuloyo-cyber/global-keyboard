@@ -78,7 +78,7 @@
 			<key>label</key>
 			<string>逐帧图代替专辑封面</string>
 			<key>subtitle</key>
-			<string>把 PNG 序列放进 frames/紧凑岛</string>
+			<string>用 frames/紧凑岛 下的子文件夹作为一组逐帧图</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -95,6 +95,16 @@
 			<real>30</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+			<key>label</key>
+			<string>选择逐帧组</string>
+			<key>action</key>
+			<string>selectCompactFrameGroup:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -144,7 +154,7 @@
 			<key>label</key>
 			<string>逐帧图代替专辑封面</string>
 			<key>subtitle</key>
-			<string>把 PNG 序列放进 frames/展开岛</string>
+			<string>用 frames/展开岛 下的子文件夹作为一组逐帧图</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -161,6 +171,16 @@
 			<real>30</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+			<key>label</key>
+			<string>选择逐帧组</string>
+			<key>action</key>
+			<string>selectExpandedFrameGroup:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

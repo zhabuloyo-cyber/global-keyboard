@@ -18,7 +18,9 @@
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
 //               / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
-//  逐帧专辑图：frames/紧凑岛、frames/展开岛 里的 PNG 序列按文件名循环播放，
+//               / FrameGroup{Compact,Expanded}
+//  逐帧专辑图：frames/紧凑岛/<组名>/、frames/展开岛/<组名>/，
+//  每个子文件夹是一组 PNG 序列，按文件名循环播放；FrameGroup* 选组，缺省用第一组。
 //  运行时定位 SBSystemApertureSceneElementAccessoryPortalView 并在其上叠加动画层代替封面。
 //  专属字段缺失时回退到旧全局字段（Mode / ImagePath / VideoPath），保证升级后原背景不丢。
 //  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）。
@@ -58,13 +60,36 @@ static NSInteger DIBGTagForKind(DIIslandKind kind) {
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 
-// 逐帧专辑图：用户把 PNG 序列放进 frames/紧凑岛 与 frames/展开岛，
-// 插件按文件名顺序循环播放，叠加在系统专辑封面位置代替它。
+// 逐帧专辑图：frames/紧凑岛 与 frames/展开岛 下各有若干「子文件夹」，
+// 每个子文件夹 = 一组 PNG 序列（例如 噜噜9/、DORO/、太空人/）。
+// 插件按文件名顺序循环播放选中那一组，叠加在系统专辑封面位置代替它。
 static NSString * const kDIFrameRoot = @"/var/mobile/Library/IslandBackground/frames";
 static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
 static NSString * DIFrameDirForKind(DIIslandKind kind) {
     return [kDIFrameRoot stringByAppendingPathComponent:
             (kind == DIIslandExpanded) ? @"展开岛" : @"紧凑岛"];
+}
+// 列出岛目录下所有子文件夹（按自然排序），平铺的 PNG 不算组。
+static NSArray<NSString *> * DIFrameGroupNames(NSString *islandDir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *names = [fm contentsOfDirectoryAtPath:islandDir error:nil] ?: @[];
+    NSMutableArray *groups = [NSMutableArray array];
+    for (NSString *n in names) {
+        if ([n hasPrefix:@"."]) continue;
+        BOOL isDir = NO;
+        NSString *p = [islandDir stringByAppendingPathComponent:n];
+        if ([fm fileExistsAtPath:p isDirectory:&isDir] && isDir) [groups addObject:n];
+    }
+    [groups sortUsingSelector:@selector(localizedStandardCompare:)];
+    return groups;
+}
+// 当前生效的帧目录：优先 FrameGroup* 指定的子文件夹；没选/组不存在时用第一组；
+// 一个子文件夹都没有时退回岛目录本身（兼容早期平铺 PNG 的旧结构）。
+static NSString * DIFrameActiveDir(DIIslandKind kind, NSString *want) {
+    NSString *root = DIFrameDirForKind(kind);
+    NSArray<NSString *> *groups = DIFrameGroupNames(root);
+    NSString *name = (want.length && [groups containsObject:want]) ? want : groups.firstObject;
+    return name ? [root stringByAppendingPathComponent:name] : root;
 }
 
 // 展开大岛约 407.33pt（屏宽 - 2*11.33），音乐岛 199.33pt。
@@ -165,6 +190,8 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) BOOL frameEnabledExpanded;
 @property (nonatomic) NSInteger frameFPSCompact;
 @property (nonatomic) NSInteger frameFPSExpanded;
+@property (nonatomic, copy) NSString *frameGroupCompact;    // 子文件夹（组）名
+@property (nonatomic, copy) NSString *frameGroupExpanded;
 @property (nonatomic, strong) DIIslandConfig *compact;
 @property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
@@ -280,6 +307,10 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
     v = DIConfigValue(cfg, file, @"FrameFPSExpanded");
     self.frameFPSExpanded = v ? MIN(30, MAX(5, [v integerValue])) : 12;
+    v = DIConfigValue(cfg, file, @"FrameGroupCompact");
+    self.frameGroupCompact = [v isKindOfClass:[NSString class]] ? v : nil;
+    v = DIConfigValue(cfg, file, @"FrameGroupExpanded");
+    self.frameGroupExpanded = [v isKindOfClass:[NSString class]] ? v : nil;
 
     // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
     NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
@@ -379,9 +410,9 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
           self.enabled, self.dim, self.hideCurtain,
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
-    DILog(@"frame album compact=%d fps=%ld | expanded=%d fps=%ld",
-          self.frameEnabledCompact, (long)self.frameFPSCompact,
-          self.frameEnabledExpanded, (long)self.frameFPSExpanded);
+    DILog(@"frame album compact=%d fps=%ld group=%@ | expanded=%d fps=%ld group=%@",
+          self.frameEnabledCompact, (long)self.frameFPSCompact, self.frameGroupCompact ?: @"(auto)",
+          self.frameEnabledExpanded, (long)self.frameFPSExpanded, self.frameGroupExpanded ?: @"(auto)");
 }
 
 // 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
@@ -679,7 +710,8 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     NSString *sfx = DISuffix(cur);
     BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
     NSInteger fps = (cur == DIIslandExpanded) ? st.frameFPSExpanded : st.frameFPSCompact;
-    NSString *dir = DIFrameDirForKind(cur);
+    NSString *want = (cur == DIIslandExpanded) ? st.frameGroupExpanded : st.frameGroupCompact;
+    NSString *dir = DIFrameActiveDir(cur, want);
     UIView *anim = [container viewWithTag:kDIFrameTag];
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
     UIView *album = enabled ? DIFindAlbumView(container) : nil;
