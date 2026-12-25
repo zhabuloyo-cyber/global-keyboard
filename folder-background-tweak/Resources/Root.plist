@@ -8,7 +8,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>自定义文件夹背景 · 怂皮花蛋</string>
+			<string>怂皮花蛋的文件夹</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -100,6 +100,6 @@
 		</dict>
 	</array>
 	<key>title</key>
-	<string>文件夹背景</string>
+	<string>怂皮花蛋的文件夹</string>
 </dict>
 </plist>

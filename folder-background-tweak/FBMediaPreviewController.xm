@@ -201,7 +201,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 @property (nonatomic, copy) NSString *mediaDir;
 @property (nonatomic, strong) NSArray<FBMediaItem *> *items;
 @property (nonatomic, strong) UICollectionView *collectionView;
-@property (nonatomic, strong) UILabel *infoLabel;
 @property (nonatomic, strong) UILabel *emptyLabel;
 @property (nonatomic) CGFloat lastLayoutWidth;
 @end
@@ -233,14 +232,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     // 数组第一个显示在最右侧，因此从左到右为：相册 | 文件夹 | 刷新
     self.navigationItem.rightBarButtonItems = @[refreshItem, folderItem, albumItem];
 
-    _infoLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _infoLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _infoLabel.numberOfLines = 0;
-    _infoLabel.textAlignment = NSTextAlignmentCenter;
-    _infoLabel.font = [UIFont systemFontOfSize:12];
-    _infoLabel.textColor = [UIColor colorWithRed:0.36 green:0.37 blue:0.42 alpha:1.0];
-    [self.view addSubview:_infoLabel];
-
     UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
     layout.minimumInteritemSpacing = 12.0f;
     layout.minimumLineSpacing = 14.0f;
@@ -267,11 +258,7 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_infoLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [_infoLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18],
-        [_infoLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18],
-
-        [_collectionView.topAnchor constraintEqualToAnchor:_infoLabel.bottomAnchor constant:6],
+        [_collectionView.topAnchor constraintEqualToAnchor:safe.topAnchor constant:6],
         [_collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -382,7 +369,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     self.collectionView.hidden = (found.count == 0);
     self.emptyLabel.hidden = (found.count != 0);
     [self.collectionView reloadData];
-    [self updateHeaderText];
 
     if (found.count == 0) {
         self.emptyLabel.text = [NSString stringWithFormat:
@@ -393,25 +379,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
             [self loadThumbnailForItem:item];
         }
     }
-}
-
-- (void)updateHeaderText {
-    NSDictionary *cfg = FBPrefsReadConfig();
-    NSString *mode = cfg[@"Mode"] ?: @"default";
-    NSString *current = @"系统默认背景";
-    NSString *name = nil;
-    if ([mode isEqualToString:@"video"]) {
-        name = cfg[@"VideoName"];
-        if (name.length == 0) name = [cfg[@"VideoPath"] lastPathComponent];
-        if (name.length > 0) current = [NSString stringWithFormat:@"视频 · %@", name];
-    } else if ([mode isEqualToString:@"image"]) {
-        name = cfg[@"ImageName"];
-        if (name.length == 0) name = [cfg[@"ImagePath"] lastPathComponent];
-        if (name.length > 0) current = [NSString stringWithFormat:@"图片 · %@", name];
-    }
-    self.infoLabel.text = [NSString stringWithFormat:
-        @"当前背景：%@\n素材文件夹：%@（%lu 项）· 点一下立即生效",
-        current, self.mediaDir, (unsigned long)self.items.count];
 }
 
 - (void)loadThumbnailForItem:(FBMediaItem *)item {
@@ -492,7 +459,6 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     FBPrefsNotify();
     UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     [haptic impactOccurred];
-    [self updateHeaderText];
     [self.collectionView reloadData];
 }
 
