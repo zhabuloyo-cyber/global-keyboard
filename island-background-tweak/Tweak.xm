@@ -34,7 +34,13 @@ static NSString * const kDINotifyName   = @"com.songpihuadan.islandbg.changed";
 static NSString * const kDIPlistPath    = @"/var/mobile/Library/Preferences/com.songpihuadan.islandbg.plist";
 static NSString * const kDIDefaultImage = @"/var/mobile/Library/IslandBackground/bg.png";
 
-static NSInteger const kDIBGTag  = 0x44494231; // 'DIB1' 自定义背景容器
+// 两个背景层常驻同一个岛容器：紧凑层 / 展开层，各自持有独立播放器。
+// 形态切换只切 hidden + play/pause，绝不在系统岛布局动画里创建播放器。
+static NSInteger const kDIBGCompactTag  = 0x44494231; // 'DIB1'
+static NSInteger const kDIBGExpandedTag = 0x44494241; // 'DIBA'
+static NSInteger DIBGTagForKind(DIIslandKind kind) {
+    return (kind == DIIslandExpanded) ? kDIBGExpandedTag : kDIBGCompactTag;
+}
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 
@@ -95,6 +101,7 @@ static NSString * DISuffix(DIIslandKind kind) {
 
 @interface DIHostState : NSObject
 @property (nonatomic) DIIslandKind kind;
+@property (nonatomic) BOOL pending;   // 播放器正在异步准备，避免动画期间重复调度
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) NSString *loadedVideoToken;
 @property (nonatomic, strong) AVQueuePlayer *player;
@@ -118,12 +125,12 @@ static NSString * DISuffix(DIIslandKind kind) {
 
 static const char kDIHostStateKey = 0;
 static DIHostState * DIHostStateFor(UIView *host) {
-    DIHostState *s = objc_getAssociatedObject(host, &kDIHostStateKey);
-    if (!s) {
-        s = [DIHostState new];
-        objc_setAssociatedObject(host, &kDIHostStateKey, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DIHostState *st = objc_getAssociatedObject(host, &kDIHostStateKey);
+    if (!st) {
+        st = [DIHostState new];
+        objc_setAssociatedObject(host, &kDIHostStateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    return s;
+    return st;
 }
 
 #pragma mark - 配置状态
@@ -139,8 +146,10 @@ static DIHostState * DIHostStateFor(UIView *host) {
 - (DIIslandConfig *)configForKind:(DIIslandKind)kind;
 - (BOOL)hasAnyBackground;
 - (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path;
-- (void)applyToView:(UIView *)host;
+- (void)applyToView:(UIView *)host kind:(DIIslandKind)kind;
 @end
+
+static void DIRefreshVisible(void);
 
 static NSString * DICachePath(void) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
@@ -336,47 +345,44 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
 }
 
-// 永远生成「无音轨」playerItem。
-// AVPlayer 只要 item 里带音轨，就会隐式激活宿主进程(SpringBoard)的 AVAudioSession
-// 并申请音频焦点；q.muted = YES 只是把输出音量置零，并不会释放这个会话。
-// AVAsset 的 tracks 是异步加载的，必须等加载完成，且任何失败路径都不能 fallback
-// 到 [AVPlayerItem playerItemWithURL:]（那会带回原始音轨、打断其它 App）。
+// 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
+// 绝不在主线程用 dispatch_semaphore_wait 等 AVAsset 异步加载：岛展开动画的
+// alongside block 会同步调用 layoutSubviews，主线程阻塞/重入会直接 SIGSEGV。
+// 也绝不 fallback 到 [AVPlayerItem playerItemWithURL:]（那会带回原始音轨）。
 - (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path {
     NSURL *url = [NSURL fileURLWithPath:path];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
-    if ([asset statusOfValueForKey:@"tracks" error:nil] != AVKeyValueStatusLoaded) {
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration"]
-                              completionHandler:^{ dispatch_semaphore_signal(sem); }];
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)));
-    }
     NSArray *vts = [asset tracksWithMediaType:AVMediaTypeVideo];
     NSUInteger ac = [asset tracksWithMediaType:AVMediaTypeAudio].count;
+    if (vts.count == 0) {
+        DILog(@"mutedItem tracks not ready yet, schedule async retry");
+        [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration"]
+                              completionHandler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{ DIRefreshVisible(); });
+        }];
+        return nil;
+    }
     DILog(@"mutedItem tracks video=%lu audio=%lu", (unsigned long)vts.count, (unsigned long)ac);
 
     AVMutableComposition *comp = [AVMutableComposition composition];
-    if (vts.count > 0) {
-        AVAssetTrack *src = vts.firstObject;
-        AVMutableCompositionTrack *vt = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
-                                                          preferredTrackID:kCMPersistentTrackID_Invalid];
-        NSError *err = nil;
-        [vt insertTimeRange:CMTimeRangeMake(kCMTimeZero, asset.duration)
-                    ofTrack:src atTime:kCMTimeZero error:&err];
-        if (!err) {
-            vt.preferredTransform = src.preferredTransform;
-            comp.naturalSize = src.naturalSize;
-        } else {
-            DILog(@"mutedItem insertTimeRange failed: %@", err);
-        }
+    AVAssetTrack *src = vts.firstObject;
+    AVMutableCompositionTrack *vt = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
+                                                      preferredTrackID:kCMPersistentTrackID_Invalid];
+    NSError *err = nil;
+    [vt insertTimeRange:CMTimeRangeMake(kCMTimeZero, asset.duration)
+                ofTrack:src atTime:kCMTimeZero error:&err];
+    if (!err) {
+        vt.preferredTransform = src.preferredTransform;
+        comp.naturalSize = src.naturalSize;
     } else {
-        DILog(@"mutedItem no video track, skip playback");
+        DILog(@"mutedItem insertTimeRange failed: %@", err);
+        return nil;
     }
     // 不添加 AVMediaTypeAudio 轨道：item / looper 全程不含音轨。
     return [AVPlayerItem playerItemWithAsset:comp];
 }
 
-- (void)applyToView:(UIView *)host {
-    DIIslandKind kind = DIKindForWidth(host.bounds.size.width);
+- (void)applyToView:(UIView *)host kind:(DIIslandKind)kind {
     DIIslandConfig *cfg = [self configForKind:kind];
     DIHostState *hs = DIHostStateFor(host);
     hs.kind = kind;
@@ -399,42 +405,63 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     BOOL wantVideo;
     if ([cfg.mode isEqualToString:@"video"]) wantVideo = YES;
     else if ([cfg.mode isEqualToString:@"image"]) wantVideo = NO;
-    else wantVideo = videoOK; // default 兼容 plist 手动配的 VideoPath
+    else wantVideo = videoOK;
 
     if (wantVideo && videoOK) {
-        if (!hs.playerLayer || ![vp isEqualToString:hs.loadedVideoPath] ||
-            ![cfg.videoToken isEqualToString:hs.loadedVideoToken]) {
-            [hs.playerLayer removeFromSuperlayer];
-            [hs.player pause];
-            // 兜底：即使 AVFoundation 仍为视频播放隐式激活 SpringBoard 的音频会话，
-            // 也让它使用可混音类别，系统便不会向其它 App 发中断。
-            AVAudioSession *sess = [AVAudioSession sharedInstance];
-            [sess setCategory:AVAudioSessionCategoryPlayback
-                         mode:AVAudioSessionModeDefault
-                      options:AVAudioSessionCategoryOptionMixWithOthers
-                        error:nil];
-            AVPlayerItem *item = [self di_mutedItemForVideoAtPath:vp];
-            AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
-            q.muted = YES;   // item 已无音轨，仅作防御
-            q.allowsExternalPlayback = NO;
-            AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
-            AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
-            pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
-            hs.player = q;
-            hs.looper = looper;
-            hs.playerLayer = pl;
-            hs.loadedVideoPath = vp;
-            hs.loadedVideoToken = cfg.videoToken;
-            DILog(@"video layer created (%@): %@ token=%@ (no audio track, mixWithOthers)",
-                  DISuffix(kind), vp, cfg.videoToken);
+        BOOL need = (!hs.playerLayer || ![vp isEqualToString:hs.loadedVideoPath] ||
+                     ![cfg.videoToken isEqualToString:hs.loadedVideoToken]);
+        if (need && !hs.pending) {
+            hs.pending = YES;
+            __weak UIView *weakHost = host;
+            __weak DIState *weakSelf = self;
+            NSString *wantPath = [vp copy];
+            NSString *wantToken = [cfg.videoToken copy];
+            // 推迟到下一个主循环：避开岛展开/收起的 alongside 动画 block，
+            // 不在系统布局事务里同步创建 AVPlayer / 加载 AVAsset。
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DIState *st = weakSelf ?: [DIState shared];
+                UIView *h = weakHost;
+                hs.pending = NO;
+                if (!h || h.hidden || !h.superview) return;
+                DIIslandConfig *c2 = [st configForKind:kind];
+                if (![c2.videoPath isEqualToString:wantPath]) return;
+                AVPlayerItem *item = [st di_mutedItemForVideoAtPath:wantPath];
+                if (!item) return;   // 轨道未就绪，completion 会触发 DIRefreshVisible 重试
+                [hs.playerLayer removeFromSuperlayer];
+                [hs.player pause];
+                AVAudioSession *sess = [AVAudioSession sharedInstance];
+                [sess setCategory:AVAudioSessionCategoryPlayback
+                             mode:AVAudioSessionModeDefault
+                          options:AVAudioSessionCategoryOptionMixWithOthers
+                            error:nil];
+                AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
+                q.muted = YES;
+                q.allowsExternalPlayback = NO;
+                AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
+                AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
+                pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
+                hs.player = q;
+                hs.looper = looper;
+                hs.playerLayer = pl;
+                hs.loadedVideoPath = wantPath;
+                hs.loadedVideoToken = wantToken;
+                DILog(@"video layer created (%@): %@ token=%@ (no audio track, mixWithOthers)",
+                      DISuffix(kind), wantPath, wantToken);
+                if (!h.hidden && h.superview) {
+                    if (pl.superlayer != h.layer) [h.layer insertSublayer:pl atIndex:0];
+                    pl.frame = h.bounds;
+                    [q play];
+                    iv.hidden = YES;
+                }
+            });
         }
-        if (hs.playerLayer.superlayer != host.layer) {
-            [host.layer insertSublayer:hs.playerLayer atIndex:0];
+        if (hs.playerLayer) {
+            if (hs.playerLayer.superlayer != host.layer) [host.layer insertSublayer:hs.playerLayer atIndex:0];
+            hs.playerLayer.frame = host.bounds;
+            hs.player.muted = YES;
+            [hs.player play];
+            iv.hidden = YES;
         }
-        hs.playerLayer.frame = host.bounds;
-        hs.player.muted = YES;
-        [hs.player play];
-        iv.hidden = YES;
     } else {
         [hs stopVideo];
         iv.hidden = NO;
@@ -488,30 +515,36 @@ static void DIApplyCorner(UIView *custom, UIView *host) {
 static void DIAttachBackground(UIView *container) {
     if (!container) return;
     DIState *st = [DIState shared];
-    UIView *custom = [container viewWithTag:kDIBGTag];
-    if (!custom) {
-        custom = [[UIView alloc] initWithFrame:container.bounds];
-        custom.tag = kDIBGTag;
-        custom.userInteractionEnabled = NO;
-        custom.backgroundColor = [UIColor clearColor];
-        custom.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        // 放最底层，不遮挡岛内的正在播放/充电/专注等内容
-        [container insertSubview:custom atIndex:0];
-        [DIBackgroundViews() addObject:custom];
-        DILog(@"background attached to %@ frame=%@ kind=%@", [container class],
-              NSStringFromCGRect(container.frame), DISuffix(DIKindForWidth(container.bounds.size.width)));
+    // 按容器宽度判形态：紧凑 125.33pt / 展开 199.33pt。
+    // 关键：两层背景常驻，各自持有独立播放器；形态变化只切 hidden + play/pause，
+    // 不需要在岛布局动画里重建播放器，也不会出现两层共用同一个视频。
+    DIIslandKind cur = DIKindForWidth(container.bounds.size.width);
+    BOOL any = st.enabled && [st hasAnyBackground];
+    for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
+        DIIslandKind kind = (DIIslandKind)k;
+        NSInteger tag = DIBGTagForKind(kind);
+        UIView *custom = [container viewWithTag:tag];
+        if (!custom) {
+            custom = [[UIView alloc] initWithFrame:container.bounds];
+            custom.tag = tag;
+            custom.userInteractionEnabled = NO;
+            custom.backgroundColor = [UIColor clearColor];
+            custom.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [container insertSubview:custom atIndex:0];
+            [DIBackgroundViews() addObject:custom];
+            DILog(@"background layer attached (%@) to %@ frame=%@",
+                  DISuffix(kind), [container class], NSStringFromCGRect(container.frame));
+        }
+        custom.frame = container.bounds;
+        DIApplyCorner(custom, container);
+        DIIslandConfig *cfg = [st configForKind:kind];
+        DIHostState *hs = DIHostStateFor(custom);
+        hs.kind = kind;
+        BOOL show = any && [cfg hasAnyBackground] && (kind == cur);
+        custom.hidden = !show;
+        if (show) [st applyToView:custom kind:kind];
+        else [hs.player pause];
     }
-    DIIslandKind kind = DIKindForWidth(container.bounds.size.width);
-    DIIslandConfig *cfg = [st configForKind:kind];
-    if (!st.enabled || ![cfg hasAnyBackground]) {
-        custom.hidden = YES;
-        [DIHostStateFor(custom) stopVideo];
-        return;
-    }
-    custom.hidden = NO;
-    custom.frame = container.bounds;
-    DIApplyCorner(custom, container);
-    [st applyToView:custom];
 }
 
 static void DIFindContainer(UIView *root) {
@@ -528,11 +561,7 @@ static void DIFindContainer(UIView *root) {
 static void DIRefreshVisible(void) {
     for (UIView *v in [DIBackgroundViews() copy]) {
         UIView *container = v.superview;
-        if (!container) continue;
-        v.frame = container.bounds;
-        DIApplyCorner(v, container);
-        DIAttachBackground(container);
-        [container setNeedsLayout];
+        if (container) DIAttachBackground(container);
     }
 }
 
@@ -545,9 +574,10 @@ static void DIKeepAliveTick(void) {
     DIState *st = [DIState shared];
     if (!st.enabled) return;
     for (UIView *v in [DIBackgroundViews() copy]) {
+        if (v.hidden || !v.superview) continue;   // 只保活当前显示的那一层
         DIHostState *hs = DIHostStateFor(v);
         AVQueuePlayer *p = hs.player;
-        if (!p || !hs.playerLayer || !v.superview) continue;
+        if (!p || !hs.playerLayer) continue;
         DIIslandConfig *cfg = [st configForKind:hs.kind];
         if (![cfg hasVideoBackground]) continue;
         if (p.error || p.status == AVPlayerStatusFailed ||
@@ -555,7 +585,8 @@ static void DIKeepAliveTick(void) {
             NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
             if (now - sDILastRebuild > 5.0) {
                 sDILastRebuild = now;
-                hs.loadedVideoPath = nil;  // 触发 applyToView 重建播放器
+                hs.loadedVideoPath = nil;  // 触发 applyToView 异步重建播放器
+                hs.loadedVideoToken = nil;
                 DIRefreshVisible();
                 DILog(@"video player rebuilt by keepAlive (%@)", DISuffix(hs.kind));
             }
