@@ -30,30 +30,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>暗化遮罩</string>
-			<key>footerText</key>
-			<string>压暗背景以保证图标文字可读，0 为不压暗。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<real>0.25</real>
-			<key>defaults</key>
-			<string>com.songpihuadan.islandbg.prefs</string>
-			<key>key</key>
-			<string>DimAlpha</string>
-			<key>min</key>
-			<real>0</real>
-			<key>max</key>
-			<real>0.9</real>
-			<key>label</key>
-			<string>暗化程度</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
 			<string>紧凑岛</string>
 		</dict>
 		<dict>
