@@ -1,6 +1,6 @@
 Package: com.songpihuadan.islandbg
 Name: 怂皮花蛋的灵动岛
-Version: 0.0.3
+Version: 0.0.4
 Architecture: iphoneos-arm64e
 Description: 灵动岛视频背景 - 设置面板 + 图片/视频背景 + 声音开关 + 圆角跟随，怂皮花蛋出品
 Maintainer: 怂皮花蛋

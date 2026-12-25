@@ -255,19 +255,38 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 - (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path {
     NSURL *url = [NSURL fileURLWithPath:path];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+    // AVAsset 的 tracks 是异步加载的：首次同步读取常返回空数组。
+    // 旧实现据此 fallback 到 [AVPlayerItem playerItemWithURL:]，把原始音轨
+    // 带回 AVPlayer，隐式激活 SpringBoard 的 AVAudioSession 并打断其它 App。
+    // 这里必须等加载完成；且任何失败路径都只返回「仅视频轨」的 composition。
+    if ([asset statusOfValueForKey:@"tracks" error:nil] != AVKeyValueStatusLoaded) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration"]
+                              completionHandler:^{ dispatch_semaphore_signal(sem); }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)));
+    }
     NSArray *vts = [asset tracksWithMediaType:AVMediaTypeVideo];
-    NSArray *ats = [asset tracksWithMediaType:AVMediaTypeAudio];
-    if (vts.count == 0 || ats.count == 0) return [AVPlayerItem playerItemWithURL:url];
-    AVAssetTrack *src = vts.firstObject;
+    NSUInteger ac = [asset tracksWithMediaType:AVMediaTypeAudio].count;
+    DILog(@"mutedItem tracks video=%lu audio=%lu", (unsigned long)vts.count, (unsigned long)ac);
+
     AVMutableComposition *comp = [AVMutableComposition composition];
-    AVMutableCompositionTrack *vt = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
-                                                      preferredTrackID:kCMPersistentTrackID_Invalid];
-    NSError *err = nil;
-    [vt insertTimeRange:CMTimeRangeMake(kCMTimeZero, asset.duration)
-                ofTrack:src atTime:kCMTimeZero error:&err];
-    if (err) return [AVPlayerItem playerItemWithURL:url];
-    vt.preferredTransform = src.preferredTransform;
-    comp.naturalSize = src.naturalSize;
+    if (vts.count > 0) {
+        AVAssetTrack *src = vts.firstObject;
+        AVMutableCompositionTrack *vt = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
+                                                          preferredTrackID:kCMPersistentTrackID_Invalid];
+        NSError *err = nil;
+        [vt insertTimeRange:CMTimeRangeMake(kCMTimeZero, asset.duration)
+                    ofTrack:src atTime:kCMTimeZero error:&err];
+        if (!err) {
+            vt.preferredTransform = src.preferredTransform;
+            comp.naturalSize = src.naturalSize;
+        } else {
+            DILog(@"mutedItem insertTimeRange failed: %@", err);
+        }
+    } else {
+        DILog(@"mutedItem no video track, skip playback");
+    }
+    // 不添加 AVMediaTypeAudio 轨道：item / looper 全程不含音轨。
     return [AVPlayerItem playerItemWithAsset:comp];
 }
 
@@ -297,9 +316,17 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             ![self.videoToken isEqualToString:self.loadedVideoToken]) {
             [self.playerLayer removeFromSuperlayer];
             [self.player pause];
+            // 兜底：即使 AVFoundation 仍为视频播放隐式激活 SpringBoard 的音频会话，
+            // 也让它使用可混音类别，系统便不会向其它 App 发中断。
+            AVAudioSession *sess = [AVAudioSession sharedInstance];
+            [sess setCategory:AVAudioSessionCategoryPlayback
+                         mode:AVAudioSessionModeDefault
+                      options:AVAudioSessionCategoryOptionMixWithOthers
+                        error:nil];
             AVPlayerItem *item = [self di_mutedItemForVideoAtPath:vp];
             AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
             q.muted = YES;   // item 已无音轨，仅作防御
+            q.allowsExternalPlayback = NO;
             AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
             AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
             pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
@@ -308,7 +335,7 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             self.playerLayer = pl;
             self.loadedVideoPath = vp;
             self.loadedVideoToken = self.videoToken;
-            DILog(@"video layer created: %@ token=%@ (no audio track)", vp, self.videoToken);
+            DILog(@"video layer created: %@ token=%@ (no audio track, mixWithOthers)", vp, self.videoToken);
         }
         if (self.playerLayer.superlayer != host.layer) {
             [host.layer insertSublayer:self.playerLayer atIndex:0];
