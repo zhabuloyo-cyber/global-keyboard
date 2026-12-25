@@ -825,9 +825,13 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                 CGRect r = [v convertRect:v.bounds toView:container];
                 // 展开/收起动画里未激活的 portal 会被 transform 压成 0 宽；
                 // 只认换算后确实有面积、且落在岛区域内的候选。
+                // 展开态封面常挂在 container 之外的兄弟分支，换算到 container
+                // 坐标可能是负值或超出 bounds；用「岛周边扩展区」判定，别再一刀切掉。
                 if (r.size.width >= 6 && r.size.height >= 6 &&
+                    r.size.width <= 220 && r.size.height <= 220 &&
                     isfinite(r.origin.x) && isfinite(r.origin.y) &&
-                    r.origin.x >= -60 && r.origin.x <= cw + 60) {
+                    r.origin.x >= -cw * 0.6 && r.origin.x <= cw * 1.6 &&
+                    r.origin.y >= -ch * 1.5 && r.origin.y <= ch * 1.5) {
                     // 完全落在容器内的候选才能用来定位逐帧层，否则换算结果会错位。
                     BOOL inside = (r.origin.x >= -2 && r.origin.y >= -2 &&
                                    r.origin.x + r.size.width <= cw + 2 &&
@@ -838,8 +842,8 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                     // 还有一个 accessory，压它会把波形/状态图标一起弄没。
                     // 语义明确的封面都压；裸 UIImageView（可能是小图标）额外要求
                     // 落在左侧且够大；任何候选尺寸不得超过半个岛宽，避免压掉整个内容区。
-                    BOOL leftSide = (r.origin.x <= cw * 0.42);
-                    BOOL saneSize = (r.size.width <= cw * 0.5 && r.size.height <= ch * 1.2);
+                    BOOL leftSide = (r.origin.x <= cw * 0.75 && r.origin.x >= -cw * 0.6);
+                    BOOL saneSize = (r.size.width <= 200 && r.size.height <= 200);
                     BOOL hide = leftSide && saneSize &&
                                 ((score >= 2) || (score == 1 && area >= 100) ||
                                  (isSquareImage && inside && area >= 400));
@@ -913,10 +917,9 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
     NSArray<NSDictionary *> *infos = enabled ? DIFindAlbumViews(container) : @[];
     NSDictionary *primary = nil;
-    for (NSDictionary *info in infos) {   // 只用落在容器内、且位于左侧封面区的候选定位
-        if (![info[@"inside"] boolValue]) continue;
+    for (NSDictionary *info in infos) {   // 候选已过滤有效区域，取排序最前且不是右侧内容的
         CGRect ir = [info[@"r"] CGRectValue];
-        if (ir.origin.x > container.bounds.size.width * 0.42) continue;
+        if (ir.origin.x > container.bounds.size.width * 0.75) continue;
         primary = info;
         break;
     }
@@ -936,7 +939,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         UIView *v = info[@"v"];
         if (v && ![hideViews containsObject:v]) [hideViews addObject:v];
     }
-    if (album && ![hideViews containsObject:album]) [hideViews addObject:album];
+    if (primary && album && ![hideViews containsObject:album]) [hideViews addObject:album];
 
     if (!enabled) {
         if (clip) { [clip stop]; [clip restoreAlbum]; }
@@ -970,17 +973,15 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     for (UIView *v in hideViews) if (v.alpha > 0.001) healed = YES;  // 系统把封面 alpha 重设回来了
     [clip hideAlbums:hideViews];   // 每个封面按各自原始 alpha 一起压住，系统布局重设也会再压
 
-    // 找不到封面 / 换算后不落在容器内时用兜底位置，展开态才不会「完全没效果」或错位。
-    CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
-    BOOL inside = (r.size.width >= 6 && r.size.height >= 6 &&
-                   isfinite(r.origin.x) && isfinite(r.origin.y) &&
-                   r.origin.x >= -2 && r.origin.y >= -2 &&
-                   r.origin.x + r.size.width <= cw + 2 &&
-                   r.origin.y + r.size.height <= ch + 2);
-    // 展开态若只剩紧凑态的小 portal 可用，别把逐帧图缩到那个小位置，
-    // 直接用展开态封面区兜底，避免与大岛布局错位。
-    if (!inside || (cur == DIIslandExpanded && r.size.width < 24))
-        r = DIFallbackAlbumFrame(container, cur);
+    // 换算后的封面 rect 即便超出 container.bounds 也照用：anim 是 container 的子视图，
+    // 与封面同处一个 window 坐标系，超出 bounds 只是不被裁剪，位置仍是精确对齐的。
+    // 旧版用严格 inside 判定把展开态封面否掉、退回左侧兜底，正是错位来源。
+    BOOL valid = (r.size.width >= 6 && r.size.height >= 6 &&
+                  isfinite(r.origin.x) && isfinite(r.origin.y));
+    if (!valid) r = DIFallbackAlbumFrame(container, cur);
+    BOOL inside = (valid && r.origin.x >= -2 && r.origin.y >= -2 &&
+                   r.origin.x + r.size.width <= container.bounds.size.width + 2 &&
+                   r.origin.y + r.size.height <= container.bounds.size.height + 2);
     anim.frame = r;
     anim.hidden = NO;
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
