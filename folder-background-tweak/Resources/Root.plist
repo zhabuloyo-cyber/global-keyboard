@@ -110,48 +110,6 @@
 			<key>label</key>
 			<string>视频背景声音</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>维护</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>icon</key>
-			<string>FBIconStatus.png</string>
-			<key>label</key>
-			<string>查看当前配置</string>
-			<key>action</key>
-			<string>showStatus:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>icon</key>
-			<string>FBIconRefresh.png</string>
-			<key>label</key>
-			<string>立即刷新文件夹</string>
-			<key>action</key>
-			<string>refreshNow:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>icon</key>
-			<string>FBIconReset.png</string>
-			<key>label</key>
-			<string>恢复全部默认</string>
-			<key>action</key>
-			<string>resetAll:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>设置即时生效，无需 respring。作者：怂皮花蛋。</string>
-		</dict>
 	</array>
 	<key>title</key>
 	<string>文件夹背景</string>

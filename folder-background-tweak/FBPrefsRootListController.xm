@@ -150,7 +150,7 @@ static UIImage * FBRowIcon(NSString *name) {
     }
 }
 
-#pragma mark - 素材预览 / 清除 / 刷新 / 状态
+#pragma mark - 素材预览 / 清除
 
 - (void)openPreview:(id)sender {
     FBMediaPreviewController *vc = [[FBMediaPreviewController alloc] initWithMediaDirectory:kFBMediaDir];
@@ -188,21 +188,6 @@ static UIImage * FBRowIcon(NSString *name) {
     } else {
         [self showTitle:@"写入失败" msg:@"配置无法写入剪贴板，请重试"];
     }
-}
-
-- (void)resetAll:(id)sender {
-    FBPrefsWriteConfig(@{ @"Enabled": @YES, @"DimAlpha": @0.25, @"Mode": @"default", @"SoundEnabled": @NO });
-    FBPrefsNotify();
-    [self showTitle:@"已恢复默认" msg:@"开关、暗化程度与当前背景全部恢复默认，素材文件夹里的文件不会被删除。"];
-}
-
-- (void)refreshNow:(id)sender {
-    FBPrefsNotify();
-    [self showTitle:@"已刷新" msg:@"已通知 SpringBoard 重新读取配置并刷新文件夹。"];
-}
-
-- (void)showStatus:(id)sender {
-    [self showTitle:@"当前配置" msg:FBPrefsStatusText()];
 }
 
 @end
