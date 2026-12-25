@@ -1383,7 +1383,10 @@ static void DIFrameFastTick(void) {
 // 0.0.20 起把逐帧层放到内容生产端：直接 hook MRU* 视图，用 artworkView 的
 // frame 定位，压掉它的 alpha，再叠自己的逐帧 UIImageView —— 天然精确对齐。
 static BOOL DIInRemoteUI(void) {
-    return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:kDIRemoteBundle];
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    if ([bid isEqualToString:kDIRemoteBundle]) return YES;
+    // 有些系统 UI 守护进程 mainBundle 取不到 bundle id，用进程名兜底。
+    return [[[NSProcessInfo processInfo] processName] isEqualToString:@"MediaRemoteUI"];
 }
 
 // 远端进程在剪贴板留一个短状态 item，SpringBoard 侧据此判断「远端已接管」，
@@ -1392,6 +1395,10 @@ static BOOL DIRemoteReportedAlive(void) {
     for (NSDictionary *item in [UIPasteboard generalPasteboard].items)
         if (item[kDIRemoteStateType]) return YES;
     return NO;
+}
+static void DIRemoteReportLoaded(void) {
+    [[UIPasteboard generalPasteboard] addItems:@[@{kDIRemoteStateType: @"LOADED"}]];
+    DILog(@"remote process loaded");
 }
 static void DIRemoteReport(UIView *host, CGRect r, NSUInteger frames) {
     static BOOL reported = NO;
@@ -1616,6 +1623,7 @@ static void DIRemoteTick(void) {
 
 static void DIRemoteSetup(void) {
     [DIState shared];
+    DIRemoteReportLoaded();   // 证明 dylib 已注入且能写剪贴板，不依赖展开态
     DIConsumeFrameSandboxToken();
     int tok = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
