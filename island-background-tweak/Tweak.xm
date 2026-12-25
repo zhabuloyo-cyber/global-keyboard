@@ -3,11 +3,17 @@
 //  作者: 怂皮花蛋
 //
 //  Hook 点（来自 iOS 16.2 SpringBoard 实测类表 downloads/ios_dynamic_island_classes.md）：
-//    SBSystemApertureContainerView          岛容器（紧凑 125.33x36.67，展开 199.33x52.67）
+//    SBSystemApertureContainerView          岛容器，宽度随形态实时变化
 //    SBSystemApertureViewController        岛主控制器（兜底注入）
 //    _SBSystemApertureMagiciansCurtainView  挖孔黑色幕布（启用自定义背景时按需隐藏）
 //
 //  两种形态：紧凑岛 / 展开岛，按容器宽度区分，各自可设置图片或视频背景。
+//  实测三档宽度（430pt 宽屏幕）：
+//    125.33  无活动的最小药丸
+//    199.33  播放音乐 / 充电等有内容时的岛 —— 用户所说的「紧凑岛」
+//    407.33  长按展开后的大岛 —— 用户所说的「展开岛」
+//  旧阈值 160 会把 199.33 和 407.33 一起判成展开岛，于是音乐岛与长按大岛
+//  共用同一个视频（0.0.6 及之前「两个岛还是一个视频」的真正原因）。
 //  配置优先级：剪贴板 DICFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
@@ -49,8 +55,12 @@ static NSInteger DIBGTagForKind(DIIslandKind kind) {
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 
-// 紧凑 125.33pt / 展开 199.33pt，取中间值区分
-static CGFloat const kDIExpandedMinWidth = 160.0f;
+// 展开大岛约 407.33pt（屏宽 - 2*11.33），音乐岛 199.33pt。
+// 用屏宽的 60% 做分界，兼容不同机型：199.33 < 258 < 407.33。
+static CGFloat DIExpandedMinWidth(void) {
+    CGFloat w = [UIScreen mainScreen].bounds.size.width;
+    return (w > 0) ? (w * 0.6f) : 260.0f;
+}
 
 // 私有类声明（Logos 用 objc_getClass 动态取，不需要头文件）
 @interface SBSystemApertureContainerView : UIView @end
@@ -58,7 +68,7 @@ static CGFloat const kDIExpandedMinWidth = 160.0f;
 @interface _SBSystemApertureMagiciansCurtainView : UIView @end
 
 static DIIslandKind DIKindForWidth(CGFloat w) {
-    return (w >= kDIExpandedMinWidth) ? DIIslandExpanded : DIIslandCompact;
+    return (w >= DIExpandedMinWidth()) ? DIIslandExpanded : DIIslandCompact;
 }
 static NSString * DISuffix(DIIslandKind kind) {
     return (kind == DIIslandExpanded) ? @"Expanded" : @"Compact";
@@ -515,10 +525,17 @@ static void DIApplyCorner(UIView *custom, UIView *host) {
 static void DIAttachBackground(UIView *container) {
     if (!container) return;
     DIState *st = [DIState shared];
-    // 按容器宽度判形态：紧凑 125.33pt / 展开 199.33pt。
+    // 按容器宽度判形态：<=258pt（125.33 最小 / 199.33 音乐岛）= 紧凑岛，
+    // >258pt（407.33 长按大岛）= 展开岛。
     // 关键：两层背景常驻，各自持有独立播放器；形态变化只切 hidden + play/pause，
     // 不需要在岛布局动画里重建播放器，也不会出现两层共用同一个视频。
     DIIslandKind cur = DIKindForWidth(container.bounds.size.width);
+    static DIIslandKind sDILastLoggedKind = (DIIslandKind)-1;
+    if (cur != sDILastLoggedKind) {
+        sDILastLoggedKind = cur;
+        DILog(@"island kind -> %@ (w=%.2f, cutoff=%.2f)",
+              DISuffix(cur), container.bounds.size.width, DIExpandedMinWidth());
+    }
     BOOL any = st.enabled && [st hasAnyBackground];
     for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
         DIIslandKind kind = (DIIslandKind)k;
