@@ -68,6 +68,46 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameEnabledCompact</string>
+			<key>label</key>
+			<string>逐帧图代替专辑封面</string>
+			<key>subtitle</key>
+			<string>把 PNG 序列放进 frames/紧凑岛</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>12</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameFPSCompact</string>
+			<key>min</key>
+			<real>5</real>
+			<key>max</key>
+			<real>30</real>
+			<key>label</key>
+			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+			<key>label</key>
+			<string>打开逐帧图目录</string>
+			<key>action</key>
+			<string>openCompactFrameFolder:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>icon</key>
 			<string>DIIconClear.png</string>
@@ -91,6 +131,46 @@
 			<string>预览并选择背景</string>
 			<key>action</key>
 			<string>openExpandedPreview:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameEnabledExpanded</string>
+			<key>label</key>
+			<string>逐帧图代替专辑封面</string>
+			<key>subtitle</key>
+			<string>把 PNG 序列放进 frames/展开岛</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>12</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameFPSExpanded</string>
+			<key>min</key>
+			<real>5</real>
+			<key>max</key>
+			<real>30</real>
+			<key>label</key>
+			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+			<key>label</key>
+			<string>打开逐帧图目录</string>
+			<key>action</key>
+			<string>openExpandedFrameFolder:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

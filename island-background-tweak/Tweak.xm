@@ -17,6 +17,9 @@
 //  配置优先级：剪贴板 DICFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
+//               / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
+//  逐帧专辑图：frames/紧凑岛、frames/展开岛 里的 PNG 序列按文件名循环播放，
+//  运行时定位 SBSystemApertureSceneElementAccessoryPortalView 并在其上叠加动画层代替封面。
 //  专属字段缺失时回退到旧全局字段（Mode / ImagePath / VideoPath），保证升级后原背景不丢。
 //  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）。
 //  改完配置发 Darwin 通知 com.songpihuadan.islandbg.changed 即可实时刷新，无需 respring。
@@ -54,6 +57,15 @@ static NSInteger DIBGTagForKind(DIIslandKind kind) {
 }
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
+
+// 逐帧专辑图：用户把 PNG 序列放进 frames/紧凑岛 与 frames/展开岛，
+// 插件按文件名顺序循环播放，叠加在系统专辑封面位置代替它。
+static NSString * const kDIFrameRoot = @"/var/mobile/Library/IslandBackground/frames";
+static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
+static NSString * DIFrameDirForKind(DIIslandKind kind) {
+    return [kDIFrameRoot stringByAppendingPathComponent:
+            (kind == DIIslandExpanded) ? @"展开岛" : @"紧凑岛"];
+}
 
 // 展开大岛约 407.33pt（屏宽 - 2*11.33），音乐岛 199.33pt。
 // 用屏宽的 60% 做分界，兼容不同机型：199.33 < 258 < 407.33。
@@ -149,6 +161,10 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) CGFloat dim;
 @property (nonatomic) BOOL hideCurtain;
+@property (nonatomic) BOOL frameEnabledCompact;      // 逐帧图代替专辑封面
+@property (nonatomic) BOOL frameEnabledExpanded;
+@property (nonatomic) NSInteger frameFPSCompact;
+@property (nonatomic) NSInteger frameFPSExpanded;
 @property (nonatomic, strong) DIIslandConfig *compact;
 @property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
@@ -255,6 +271,16 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.dim         = (v = DIConfigValue(cfg, file, @"DimAlpha"))    ? [v floatValue]  : 0.25f;
     self.hideCurtain = (v = DIConfigValue(cfg, file, @"HideCurtain")) ? [v boolValue]   : YES;
 
+    // 逐帧专辑图：紧凑岛 / 展开岛各自开关与帧率，默认关闭、12fps。
+    v = DIConfigValue(cfg, file, @"FrameEnabledCompact");
+    self.frameEnabledCompact = v ? [v boolValue] : NO;
+    v = DIConfigValue(cfg, file, @"FrameEnabledExpanded");
+    self.frameEnabledExpanded = v ? [v boolValue] : NO;
+    v = DIConfigValue(cfg, file, @"FrameFPSCompact");
+    self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
+    v = DIConfigValue(cfg, file, @"FrameFPSExpanded");
+    self.frameFPSExpanded = v ? MIN(30, MAX(5, [v integerValue])) : 12;
+
     // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
     NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
     if (![legacyMode isKindOfClass:[NSString class]] || legacyMode.length == 0) legacyMode = nil;
@@ -353,6 +379,9 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
           self.enabled, self.dim, self.hideCurtain,
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
+    DILog(@"frame album compact=%d fps=%ld | expanded=%d fps=%ld",
+          self.frameEnabledCompact, (long)self.frameFPSCompact,
+          self.frameEnabledExpanded, (long)self.frameFPSExpanded);
 }
 
 // 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
@@ -495,6 +524,207 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 
 @end
 
+#pragma mark - 逐帧专辑图（代替系统专辑封面）
+
+static const char kDIFrameClipKey = 0;
+
+@interface DIFrameClip : NSObject
+@property (nonatomic, weak) UIView *animView;
+@property (nonatomic, weak) UIView *albumView;
+@property (nonatomic) CGFloat savedAlpha;
+@property (nonatomic) BOOL albumHidden;
+@property (nonatomic, strong) NSString *dir;
+@property (nonatomic, strong) NSString *signature;
+@property (nonatomic) NSInteger fps;
+@property (nonatomic, strong) NSArray<UIImage *> *frames;
+@property (nonatomic) NSInteger index;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic) NSTimeInterval lastStamp;
+@property (nonatomic) NSInteger loadSeq;
+- (void)loadAsync:(CGFloat)maxSide;
+- (void)start;
+- (void)stop;
+- (void)restoreAlbum;
+@end
+
+static NSArray<NSString *> * DIFramePaths(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *names = [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[];
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSString *n in names) {
+        NSString *ext = n.pathExtension.lowercaseString;
+        if (!([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"])) continue;
+        [paths addObject:[dir stringByAppendingPathComponent:n]];
+    }
+    [paths sortUsingSelector:@selector(localizedStandardCompare:)];
+    return paths;
+}
+
+// 目录签名：文件数 + 首末文件名 + 目录/首末文件时间戳，用户换帧后能自动重载。
+static NSString * DIFrameSignature(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *paths = DIFramePaths(dir);
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%lu", (unsigned long)paths.count];
+    NSArray *key = paths.count ? @[paths.firstObject, paths.lastObject] : @[];
+    [s appendFormat:@"|%@", [paths.firstObject lastPathComponent] ?: @""];
+    [s appendFormat:@"|%@", [paths.lastObject lastPathComponent] ?: @""];
+    for (NSString *p in [key arrayByAddingObject:dir]) {
+        NSDictionary *a = [fm attributesOfItemAtPath:p error:nil];
+        NSDate *md = a[NSFileModificationDate];
+        [s appendFormat:@"|%.0f_%lld", [md timeIntervalSince1970],
+                        [a[NSFileSize] longLongValue]];
+    }
+    return s;
+}
+
+// 逐帧缩略图：按显示尺寸预解码，100 帧 × 132px 只有几 MB，避免把 480x268 原图全塞进内存。
+static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
+    UIImage *src = [UIImage imageWithContentsOfFile:path];
+    if (!src) return nil;
+    CGSize sz = src.size;
+    if (sz.width < 1 || sz.height < 1) return nil;
+    CGFloat k = (maxSide > 0) ? MIN(1.0, maxSide / MAX(sz.width, sz.height)) : 1.0;
+    CGSize d = CGSizeMake(MAX(1.0, floor(sz.width * k)), MAX(1.0, floor(sz.height * k)));
+    UIGraphicsBeginImageContextWithOptions(d, NO, 1.0);
+    [src drawInRect:CGRectMake(0, 0, d.width, d.height)];
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out;
+}
+
+@implementation DIFrameClip
+- (void)loadAsync:(CGFloat)maxSide {
+    NSArray *paths = DIFramePaths(self.dir);
+    if (paths.count == 0) { self.frames = nil; return; }
+    NSInteger seq = ++self.loadSeq;
+    __weak DIFrameClip *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:paths.count];
+        for (NSString *p in paths) {
+            UIImage *im = DIFrameThumb(p, maxSide);
+            if (im) [imgs addObject:im];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DIFrameClip *c = weakSelf;
+            if (!c || seq != c.loadSeq) return;
+            c.frames = imgs;
+            c.index = 0;
+            if (imgs.count) ((UIImageView *)c.animView).image = imgs[0];
+            DILog(@"frame sequence loaded %@: %lu frames fps=%ld", c.dir,
+                  (unsigned long)imgs.count, (long)c.fps);
+        });
+    });
+}
+- (void)tick:(CADisplayLink *)link {
+    if (self.frames.count == 0 || !self.animView || self.animView.hidden || !self.animView.superview) return;
+    NSTimeInterval iv = 1.0 / (double)MAX(1, self.fps);
+    NSTimeInterval now = link.timestamp;
+    if (self.lastStamp != 0 && now - self.lastStamp < iv) return;
+    self.lastStamp = now;
+    self.index = (self.index + 1) % self.frames.count;
+    ((UIImageView *)self.animView).image = self.frames[self.index];
+}
+- (void)start {
+    if (self.link) return;
+    self.lastStamp = 0;
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+- (void)stop {
+    [self.link invalidate];
+    self.link = nil;
+}
+- (void)restoreAlbum {
+    if (self.albumHidden && self.albumView) self.albumView.alpha = self.savedAlpha;
+    self.albumHidden = NO;
+}
+@end
+
+// 运行时自适应定位专辑封面：不硬编码坐标，系统布局变化时重新查找。
+// 优先 SBSystemApertureSceneElementAccessoryPortalView（22x22 的 CAPortalLayer 封面），
+// 找不到时退化为类名含 Accessory 的小视图中最左侧的一个。
+static UIView * DIFindAlbumView(UIView *container) {
+    static Class portalCls = Nil;
+    if (!portalCls) portalCls = NSClassFromString(@"SBSystemApertureSceneElementAccessoryPortalView");
+    UIView *best = nil;
+    CGFloat bestX = CGFLOAT_MAX;
+    NSInteger bestScore = 0;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:container];
+    NSInteger guard = 0;
+    while (stack.count && guard++ < 600) {
+        UIView *v = [stack lastObject];
+        [stack removeLastObject];
+        NSString *cn = NSStringFromClass([v class]);
+        BOOL isPortal = portalCls && [v isKindOfClass:portalCls];
+        BOOL isAccessory = [cn rangeOfString:@"Accessory" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        if (isPortal || isAccessory) {
+            CGSize s = v.bounds.size;
+            if (s.width > 4 && s.height > 4 && s.width < 90 && s.height < 90) {
+                CGRect r = [v convertRect:v.bounds toView:container];
+                NSInteger score = isPortal ? 2 : 1;
+                if (score > bestScore || (score == bestScore && r.origin.x < bestX)) {
+                    bestScore = score;
+                    bestX = r.origin.x;
+                    best = v;
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+    return best;
+}
+
+static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
+    DIState *st = [DIState shared];
+    NSString *sfx = DISuffix(cur);
+    BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
+    NSInteger fps = (cur == DIIslandExpanded) ? st.frameFPSExpanded : st.frameFPSCompact;
+    NSString *dir = DIFrameDirForKind(cur);
+    UIView *anim = [container viewWithTag:kDIFrameTag];
+    DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
+    UIView *album = enabled ? DIFindAlbumView(container) : nil;
+
+    if (!enabled || !album) {
+        if (clip) { [clip stop]; [clip restoreAlbum]; }
+        if (anim) anim.hidden = YES;   // 保留视图，避免反复创建
+        return;
+    }
+
+    if (!anim) {
+        anim = [[UIImageView alloc] initWithFrame:CGRectZero];
+        anim.tag = kDIFrameTag;
+        ((UIImageView *)anim).contentMode = UIViewContentModeScaleAspectFill;
+        anim.clipsToBounds = YES;
+        anim.userInteractionEnabled = NO;
+        anim.backgroundColor = [UIColor clearColor];
+        [container addSubview:anim];   // 容器级子视图绘制在更深层的系统封面之上
+        clip = [DIFrameClip new];
+        clip.animView = anim;
+        objc_setAssociatedObject(anim, &kDIFrameClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DILog(@"frame animator attached (%@) to %@", sfx, [container class]);
+    }
+    if (clip.albumView && clip.albumView != album) [clip restoreAlbum];
+    clip.albumView = album;
+    if (!clip.albumHidden) { clip.savedAlpha = album.alpha; clip.albumHidden = YES; }
+    album.alpha = 0.0;   // 用逐帧图代替原专辑封面；系统布局可能重设，这里每次布局都压住
+
+    CGRect r = [album convertRect:album.bounds toView:container];
+    anim.frame = r;
+    anim.hidden = NO;
+    CGFloat cr = album.layer.cornerRadius;
+    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
+
+    NSString *sig = DIFrameSignature(dir);
+    clip.fps = fps;
+    if (![clip.dir isEqualToString:dir] || ![clip.signature isEqualToString:sig]) {
+        clip.dir = dir;
+        clip.signature = sig;
+        CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
+        [clip loadAsync:side];
+    }
+    [clip start];
+}
+
 #pragma mark - 圆角跟随（灵动岛是 continuous 药丸圆角）
 
 static CGFloat DIKVCFloat(id obj, NSString *key) {
@@ -562,6 +792,8 @@ static void DIAttachBackground(UIView *container) {
         if (show) [st applyToView:custom kind:kind];
         else [hs.player pause];
     }
+    // 逐帧专辑图：跟随当前形态，把系统封面换成对应帧目录的循环动画。
+    DIAttachFrameAnimation(container, cur);
 }
 
 static void DIFindContainer(UIView *root) {
@@ -679,6 +911,12 @@ static void DIKeepAliveTick(void) {
 
 %ctor {
     DILog(@"loaded");
+    // 预建逐帧目录，用户把 PNG 序列丢进去即可，设置里打开对应开关就生效。
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
+        NSString *d = DIFrameDirForKind((DIIslandKind)k);
+        [fm createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    }
     [DIState shared];
     int token = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {

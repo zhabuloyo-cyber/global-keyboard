@@ -142,12 +142,38 @@ static UIImage * DIRowIcon(NSString *name) {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key = [specifier propertyForKey:@"key"];
     if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
-        [key isEqualToString:@"HideCurtain"]) {
+        [key isEqualToString:@"HideCurtain"] ||
+        [key isEqualToString:@"FrameEnabledCompact"] || [key isEqualToString:@"FrameEnabledExpanded"] ||
+        [key isEqualToString:@"FrameFPSCompact"] || [key isEqualToString:@"FrameFPSExpanded"]) {
         NSMutableDictionary *cfg = DIPrefsMutableConfig();
         cfg[key] = value;
         DIPrefsWriteConfig(cfg);
         DIPrefsNotify();
     }
+}
+
+#pragma mark - 逐帧图目录
+
+- (void)openCompactFrameFolder:(id)sender { [self openFrameFolderForIsland:0]; }
+- (void)openExpandedFrameFolder:(id)sender { [self openFrameFolderForIsland:1]; }
+
+- (void)openFrameFolderForIsland:(NSInteger)island {
+    NSString *name = (island == 1) ? @"展开岛" : @"紧凑岛";
+    NSString *path = [NSString stringWithFormat:@"%@/frames/%@", kDIMediaDir, name];
+    NSString *enc = [path stringByAddingPercentEncodingWithAllowedCharacters:
+                      [NSCharacterSet URLPathAllowedCharacterSet]];
+    NSURL *url = [NSURL URLWithString:[@"filza://view/" stringByAppendingString:(enc ?: path)]];
+    __weak typeof(self) weakSelf = self;
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"逐帧图目录"
+                message:[NSString stringWithFormat:@"把 PNG 逐帧图按文件名顺序放进：\n%@\n文件名会用自然排序，例如 001.png、002.png……\n（未检测到 Filza 时请手动用文件管理器进入）", path]
+                preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:ac animated:YES completion:nil];
+        });
+    }];
 }
 
 #pragma mark - 素材预览 / 清除
