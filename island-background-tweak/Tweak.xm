@@ -29,6 +29,11 @@
 
 #define DILog(fmt, ...) NSLog((@"[怂皮花蛋/IslandBG] " fmt), ##__VA_ARGS__)
 
+typedef NS_ENUM(NSInteger, DIIslandKind) {
+    DIIslandCompact  = 0,
+    DIIslandExpanded = 1,
+};
+
 static NSString * const kDIPrefix       = @"DICFG_V1:";
 static NSString * const kDINotifyName   = @"com.songpihuadan.islandbg.changed";
 static NSString * const kDIPlistPath    = @"/var/mobile/Library/Preferences/com.songpihuadan.islandbg.plist";
@@ -51,11 +56,6 @@ static CGFloat const kDIExpandedMinWidth = 160.0f;
 @interface SBSystemApertureContainerView : UIView @end
 @interface SBSystemApertureViewController : UIViewController @end
 @interface _SBSystemApertureMagiciansCurtainView : UIView @end
-
-typedef NS_ENUM(NSInteger, DIIslandKind) {
-    DIIslandCompact  = 0,
-    DIIslandExpanded = 1,
-};
 
 static DIIslandKind DIKindForWidth(CGFloat w) {
     return (w >= kDIExpandedMinWidth) ? DIIslandExpanded : DIIslandCompact;
