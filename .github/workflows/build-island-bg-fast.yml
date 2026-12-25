@@ -26,7 +26,8 @@ jobs:
           cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk iPhoneOS14.5.sdk
           mkdir -p "$THEOS/sdks"
           cp -R /tmp/sdks/iPhoneOS16.5.sdk /tmp/sdks/iPhoneOS14.5.sdk "$THEOS/sdks/"
-          curl -fsSL -o "$THEOS/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          LDID_ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo x86_64)
+          curl -fsSL -o "$THEOS/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${LDID_ARCH}"
           chmod +x "$THEOS/bin/ldid"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
