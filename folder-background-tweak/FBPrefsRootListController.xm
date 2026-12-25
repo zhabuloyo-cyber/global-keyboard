@@ -14,9 +14,14 @@
 #import "FBPrefs.h"
 #import "FBMediaPreviewController.h"
 
-// 让设置页每一行的图标固定显示在左侧，文字自动右移，避免被 PSTableCell 默认布局覆盖。
+// 让本插件设置页每一行的图标固定显示在左侧，文字/滑块自动右移。
+// 用关联对象标记只处理本插件注入的图标，避免影响系统设置其它页面。
+static const char kFBInjectedIconKey;
+
 @interface PSTableCell (FBIconLayout)
+- (BOOL)fb_hasInjectedIcon;
 - (void)fb_layoutSubviewsWithIcon;
+- (void)fb_adjustSliderForIconWithLeft:(CGFloat)left;
 @end
 
 @implementation PSTableCell (FBIconLayout)
@@ -29,10 +34,31 @@
     });
 }
 
+- (BOOL)fb_hasInjectedIcon {
+    UIImageView *iv = self.imageView;
+    return (iv && iv.image && objc_getAssociatedObject(iv, &kFBInjectedIconKey)) ? YES : NO;
+}
+
+- (void)fb_adjustSliderForIconWithLeft:(CGFloat)left {
+    if (![self fb_hasInjectedIcon]) return;
+    NSArray<UIView *> *containers = self.contentView ? @[self.contentView, self] : @[self];
+    for (UIView *container in containers) {
+        for (UIView *sub in container.subviews) {
+            if (![sub isKindOfClass:[UISlider class]]) continue;
+            CGRect sf = sub.frame;
+            CGFloat right = CGRectGetMaxX(sf);
+            if (right <= left + 24.0f) continue;
+            sf.origin.x = left;
+            sf.size.width = right - left - 12.0f;
+            sub.frame = sf;
+        }
+    }
+}
+
 - (void)fb_layoutSubviewsWithIcon {
     [self fb_layoutSubviewsWithIcon]; // 原 layoutSubviews
+    if (![self fb_hasInjectedIcon]) return;
     UIImageView *iv = self.imageView;
-    if (!iv || !iv.image) return;
     if (!iv.superview) [self.contentView addSubview:iv];
 
     CGFloat h = self.bounds.size.height;
@@ -57,6 +83,11 @@
         df.size.width = maxW;
         self.detailTextLabel.frame = df;
     }
+    // PSSliderCell 会在 super 之后重新把滑块铺满整行，这里再延后一轮修正。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf fb_adjustSliderForIconWithLeft:tx];
+    });
 }
 @end
 
@@ -90,6 +121,7 @@ static UIImage * FBRowIcon(NSString *name) {
         cell.imageView.contentMode = UIViewContentModeScaleAspectFit;
         cell.imageView.layer.cornerRadius = 7.0f;
         cell.imageView.layer.masksToBounds = YES;
+        objc_setAssociatedObject(cell.imageView, &kFBInjectedIconKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [cell setNeedsLayout];
     }
     return cell;
