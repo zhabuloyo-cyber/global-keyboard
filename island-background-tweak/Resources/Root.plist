@@ -80,28 +80,6 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>视频声音</string>
-			<key>footerText</key>
-			<string>开启后视频背景循环播放时出声，关闭则始终静音。图片和默认背景没有声音。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.songpihuadan.islandbg.prefs</string>
-			<key>key</key>
-			<string>SoundEnabled</string>
-			<key>icon</key>
-			<string>DIIconSound.png</string>
-			<key>label</key>
-			<string>视频背景声音</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
 			<string>显示细节</string>
 		</dict>
 		<dict>

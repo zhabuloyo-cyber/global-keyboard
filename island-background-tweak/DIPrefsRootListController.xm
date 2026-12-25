@@ -142,7 +142,6 @@ static UIImage * DIRowIcon(NSString *name) {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key = [specifier propertyForKey:@"key"];
     if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
-        [key isEqualToString:@"SoundEnabled"] ||
         [key isEqualToString:@"HideCurtain"]) {
         NSMutableDictionary *cfg = DIPrefsMutableConfig();
         cfg[key] = value;

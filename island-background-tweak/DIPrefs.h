@@ -12,7 +12,7 @@
 //  写入后发 Darwin 通知 com.songpihuadan.islandbg.changed，
 //  SpringBoard 里的 tweak 收到后 reload + 刷新已存在的灵动岛背景。
 //
-//  配置字段： Enabled / DimAlpha / Mode / SoundEnabled
+//  配置字段： Enabled / DimAlpha / Mode / HideCurtain
 //            / ImageB64 / ImageName / ImageToken / VideoB64 / VideoName / VideoToken
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。
@@ -110,7 +110,6 @@ static inline NSString * DIPrefsStatusText(void) {
         if (name.length == 0) name = [cfg[@"ImagePath"] lastPathComponent];
         media = [NSString stringWithFormat:@"图片 · %@", name ?: @"自定义图片"];
     }
-    BOOL sound = cfg[@"SoundEnabled"] ? [cfg[@"SoundEnabled"] boolValue] : NO;
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n视频声音：%@\n素材文件夹：%@",
-            on ? @"开" : @"关", dim * 100, media, sound ? @"开" : @"关", kDIMediaDir];
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n素材文件夹：%@",
+            on ? @"开" : @"关", dim * 100, media, kDIMediaDir];
 }

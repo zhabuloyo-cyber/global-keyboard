@@ -8,7 +8,7 @@
 //    _SBSystemApertureMagiciansCurtainView  挖孔黑色幕布（启用自定义背景时按需隐藏）
 //
 //  配置优先级：剪贴板 DICFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
-//  设置面板字段：Enabled / DimAlpha / Mode / SoundEnabled / HideCurtain
+//  设置面板字段：Enabled / DimAlpha / Mode / HideCurtain
 //               / ImagePath / ImageName / ImageToken / VideoPath / VideoName / VideoToken
 //  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）；素材落盘不限制大小，
 //  仅在落盘失败时用 base64 兜底，VideoB64 会解码到自身 Caches 再交给 AVPlayerLooper
@@ -47,12 +47,10 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 @property (nonatomic, strong) NSString *imagePath;
 @property (nonatomic, strong) NSString *videoPath;
 @property (nonatomic, strong) NSString *mode; // image / video / default：选中什么就是什么
-@property (nonatomic) BOOL soundEnabled;
 @property (nonatomic, strong) UIImage *clipboardImage;
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) NSString *videoToken;
 @property (nonatomic, strong) NSString *loadedVideoToken;
-@property (nonatomic) BOOL loadedSoundEnabled;
 @property (nonatomic, strong) AVQueuePlayer *player;
 @property (nonatomic, strong) AVPlayerLooper *looper;
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
@@ -62,7 +60,7 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 - (BOOL)hasVideoBackground;
 - (BOOL)hasAnyBackground;
 - (void)stopVideo;
-- (AVPlayerItem *)di_itemForVideoAtPath:(NSString *)path withAudio:(BOOL)withAudio;
+- (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path;
 - (void)applyToView:(UIView *)host;
 @end
 
@@ -165,7 +163,6 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     if (!m && [DIConfigValue(cfg, file, @"VideoB64") length] > 0) m = @"video";
     else if (!m && [DIConfigValue(cfg, file, @"ImageB64") length] > 0) m = @"image";
     self.mode = m ?: @"default";
-    self.soundEnabled = (v = DIConfigValue(cfg, file, @"SoundEnabled")) ? [v boolValue] : NO;
 
     // 旧版相册选择器以 base64 传图；只有当前模式为 image 时才使用，避免旧缓存盖住新选择。
     UIImage *b64img = nil;
@@ -214,9 +211,9 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
         DICleanupCachedVideos(self.videoPath);
     }
 
-    DILog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@ sound=%d curtain=%d",
+    DILog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@ curtain=%d",
           self.enabled, self.dim, self.mode, self.imagePath, b64img ? @"yes" : @"no",
-          self.videoPath, self.soundEnabled, self.hideCurtain);
+          self.videoPath, self.hideCurtain);
 }
 
 - (UIImage *)currentImage {
@@ -247,17 +244,16 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.playerLayer = nil;
     self.loadedVideoPath = nil;
     self.loadedVideoToken = nil;
-    self.loadedSoundEnabled = NO;
 }
 
-// 静音时生成「无音轨」playerItem。
+// 永远生成「无音轨」playerItem。
 // AVPlayer 只要 item 里带音轨，就会隐式激活宿主进程(SpringBoard)的 AVAudioSession
 // 并向系统申请音频焦点；q.muted = YES 只是把输出音量置零，并不会释放这个会话，
-// 于是其它 App 会收到 AVAudioSessionInterruptionNotification 被打断。
+// 于是其它 App 会收到 AVAudioSessionInterruptionNotification 被打断，
+// 反过来 SpringBoard 会话被抢占时 AVPlayer 也会被系统暂停且不会自动恢复。
 // 只拷贝视频轨到 AVMutableComposition，从源头让播放器完全不碰音频会话。
-- (AVPlayerItem *)di_itemForVideoAtPath:(NSString *)path withAudio:(BOOL)withAudio {
+- (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path {
     NSURL *url = [NSURL fileURLWithPath:path];
-    if (withAudio) return [AVPlayerItem playerItemWithURL:url];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
     NSArray *vts = [asset tracksWithMediaType:AVMediaTypeVideo];
     NSArray *ats = [asset tracksWithMediaType:AVMediaTypeAudio];
@@ -298,21 +294,12 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 
     if (wantVideo && videoOK) {
         if (!self.playerLayer || ![vp isEqualToString:self.loadedVideoPath] ||
-            ![self.videoToken isEqualToString:self.loadedVideoToken] ||
-            self.loadedSoundEnabled != self.soundEnabled) {
+            ![self.videoToken isEqualToString:self.loadedVideoToken]) {
             [self.playerLayer removeFromSuperlayer];
             [self.player pause];
-            // 只有明确开启声音时才让 SpringBoard 的音频会话与其它 App 混音，避免打断别人。
-            if (self.soundEnabled) {
-                AVAudioSession *sess = [AVAudioSession sharedInstance];
-                [sess setCategory:AVAudioSessionCategoryPlayback
-                             mode:AVAudioSessionModeDefault
-                          options:AVAudioSessionCategoryOptionMixWithOthers
-                            error:nil];
-            }
-            AVPlayerItem *item = [self di_itemForVideoAtPath:vp withAudio:self.soundEnabled];
+            AVPlayerItem *item = [self di_mutedItemForVideoAtPath:vp];
             AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
-            q.muted = !self.soundEnabled;   // 声音开关控制视频背景是否发声
+            q.muted = YES;   // item 已无音轨，仅作防御
             AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
             AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
             pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
@@ -321,14 +308,13 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             self.playerLayer = pl;
             self.loadedVideoPath = vp;
             self.loadedVideoToken = self.videoToken;
-            self.loadedSoundEnabled = self.soundEnabled;
-            DILog(@"video layer created: %@ token=%@ audio=%d", vp, self.videoToken, self.soundEnabled);
+            DILog(@"video layer created: %@ token=%@ (no audio track)", vp, self.videoToken);
         }
         if (self.playerLayer.superlayer != host.layer) {
             [host.layer insertSublayer:self.playerLayer atIndex:0];
         }
         self.playerLayer.frame = host.bounds;
-        self.player.muted = !self.soundEnabled;
+        self.player.muted = YES;
         [self.player play];                 // 灵动岛常驻，视频循环播放
         iv.hidden = YES;
     } else {
@@ -437,6 +423,33 @@ static void DIRefreshVisible(void) {
     }
 }
 
+// 播放保活：无音轨 composition 已让播放器不碰音频会话，但锁屏/息屏、内存压力、
+// 其它进程抢占解码资源仍可能把 AVPlayer 挂起（rate 归零且不会自动恢复），
+// 表现为「灵动岛视频播放一会儿就暂停」。定时检查并恢复，坏掉的 item 则重建。
+static NSTimeInterval sDILastRebuild = 0;
+
+static void DIKeepAliveTick(void) {
+    DIState *st = [DIState shared];
+    AVQueuePlayer *p = st.player;
+    if (!st.enabled || !p || !st.playerLayer) return;
+    if (![st hasVideoBackground]) return;
+    if (p.error || p.status == AVPlayerStatusFailed ||
+        p.currentItem.status == AVPlayerItemStatusFailed) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - sDILastRebuild > 5.0) {
+            sDILastRebuild = now;
+            st.loadedVideoPath = nil;  // 触发 applyToView 重建播放器
+            DIRefreshVisible();
+            DILog(@"video player rebuilt by keepAlive");
+        }
+        return;
+    }
+    if (p.rate < 0.01) {
+        [p play];
+        DILog(@"video resumed by keepAlive");
+    }
+}
+
 #pragma mark - Hooks
 
 %hook SBSystemApertureContainerView
@@ -496,7 +509,26 @@ static void DIRefreshVisible(void) {
         DILog(@"config changed");
         DIState *st = [DIState shared];
         [st reload];
-        st.player.muted = !st.soundEnabled;  // 声音开关即时生效
         DIRefreshVisible();
+        DIKeepAliveTick();
     });
+
+    // 播放保活：定时检查 + 前后台/卡顿/音频中断结束通知兜底
+    NSTimer *ka = [NSTimer timerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *t) {
+        DIKeepAliveTick();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:ka forMode:NSRunLoopCommonModes];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    for (NSString *name in @[UIApplicationDidBecomeActiveNotification,
+                             UIApplicationWillEnterForegroundNotification,
+                             AVPlayerItemPlaybackStalledNotification]) {
+        [nc addObserverForName:name object:nil queue:[NSOperationQueue mainQueue]
+                   usingBlock:^(NSNotification *n) { DIKeepAliveTick(); }];
+    }
+    [nc addObserverForName:AVAudioSessionInterruptionNotification object:nil
+                      queue:[NSOperationQueue mainQueue]
+                 usingBlock:^(NSNotification *n) {
+        NSNumber *type = n.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (type.integerValue == AVAudioSessionInterruptionTypeEnded) DIKeepAliveTick();
+    }];
 }
