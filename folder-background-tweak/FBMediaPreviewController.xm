@@ -235,10 +235,12 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     [centerStack sizeToFit];
     self.navigationItem.titleView = centerStack;
 
-    UIBarButtonItem *balanceSpace = [[UIBarButtonItem alloc]
-        initWithBarButtonSystemItem:UIBarButtonSystemItemFixedSpace target:nil action:nil];
-    balanceSpace.width = 52.0f;
-    self.navigationItem.rightBarButtonItem = balanceSpace;
+    // 注意：UIBarButtonSystemItemFixedSpace 作为单个 rightBarButtonItem 会让
+    // -[UINavigationItem setRightBarButtonItem:animated:] 抛异常（Preferences 闪退），
+    // 因此用普通 customView 占位代替。
+    UIView *spacerView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 52.0f, 1.0f)];
+    spacerView.backgroundColor = [UIColor clearColor];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:spacerView];
 
     UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
     layout.minimumInteritemSpacing = 12.0f;
