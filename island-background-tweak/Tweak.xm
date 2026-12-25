@@ -834,11 +834,15 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                                    r.origin.y + r.size.height <= ch + 2);
                     NSInteger score = isPortal ? 3 : (isAccessory ? 2 : (isArtwork ? 1 : 0));
                     CGFloat area = r.size.width * r.size.height;
-                    // 语义明确的封面都压；裸 UIImageView（可能是岛上的小图标）只在
-                    // 落在容器左侧封面区且够大时才压，避免误伤电量/状态图标。
-                    BOOL hide = (score >= 2) || (score == 1 && area >= 100) ||
-                                (isSquareImage && inside && area >= 400 &&
-                                 r.origin.x <= cw * 0.45);
+                    // 只隐藏岛左侧封面区：探针实测紧凑态右侧 169.33,15.33,22,22
+                    // 还有一个 accessory，压它会把波形/状态图标一起弄没。
+                    // 语义明确的封面都压；裸 UIImageView（可能是小图标）额外要求
+                    // 落在左侧且够大；任何候选尺寸不得超过半个岛宽，避免压掉整个内容区。
+                    BOOL leftSide = (r.origin.x <= cw * 0.42);
+                    BOOL saneSize = (r.size.width <= cw * 0.5 && r.size.height <= ch * 1.2);
+                    BOOL hide = leftSide && saneSize &&
+                                ((score >= 2) || (score == 1 && area >= 100) ||
+                                 (isSquareImage && inside && area >= 400));
                     [out addObject:@{@"v": v, @"r": [NSValue valueWithCGRect:r],
                                      @"score": @(score), @"inside": @(inside),
                                      @"hide": @(hide), @"area": @(area)}];
@@ -882,7 +886,9 @@ static NSArray<NSDictionary *> * DIFindAlbumViews(UIView *container) {
 // 找不到系统封面时的兜底位置：岛左侧的封面区域（实测紧凑态 8,15.33,26,22）。
 static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
     CGSize cs = container.bounds.size;
-    CGFloat side = MIN(MAX(18.0f, cs.height * 0.42f), (cur == DIIslandExpanded) ? 64.0f : 32.0f);
+    CGFloat side = (cur == DIIslandExpanded)
+        ? MIN(MAX(24.0f, cs.height * 0.62f), 96.0f)   // 展开岛封面明显更大
+        : MIN(MAX(18.0f, cs.height * 0.42f), 32.0f);
     return CGRectMake(8.0f, (cs.height - side) / 2.0f, side, side);
 }
 
@@ -907,8 +913,12 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
     NSArray<NSDictionary *> *infos = enabled ? DIFindAlbumViews(container) : @[];
     NSDictionary *primary = nil;
-    for (NSDictionary *info in infos) {   // 只用落在容器内的候选定位，展开态才不会错位
-        if ([info[@"inside"] boolValue]) { primary = info; break; }
+    for (NSDictionary *info in infos) {   // 只用落在容器内、且位于左侧封面区的候选定位
+        if (![info[@"inside"] boolValue]) continue;
+        CGRect ir = [info[@"r"] CGRectValue];
+        if (ir.origin.x > container.bounds.size.width * 0.42) continue;
+        primary = info;
+        break;
     }
     UIView *album = primary[@"v"];
     CGRect r = primary ? [primary[@"r"] CGRectValue] : CGRectZero;
@@ -967,7 +977,10 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
                    r.origin.x >= -2 && r.origin.y >= -2 &&
                    r.origin.x + r.size.width <= cw + 2 &&
                    r.origin.y + r.size.height <= ch + 2);
-    if (!inside) r = DIFallbackAlbumFrame(container, cur);
+    // 展开态若只剩紧凑态的小 portal 可用，别把逐帧图缩到那个小位置，
+    // 直接用展开态封面区兜底，避免与大岛布局错位。
+    if (!inside || (cur == DIIslandExpanded && r.size.width < 24))
+        r = DIFallbackAlbumFrame(container, cur);
     anim.frame = r;
     anim.hidden = NO;
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
