@@ -989,11 +989,28 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     BOOL inside = (valid && r.origin.x >= -2 && r.origin.y >= -2 &&
                    r.origin.x + r.size.width <= container.bounds.size.width + 2 &&
                    r.origin.y + r.size.height <= container.bounds.size.height + 2);
+    // 展开岛实测（container 407x196）：UIView 层级里只有 26x22 的紧凑态小 portal，
+    // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，真正的展开态封面由
+    // _UIScenePresentationView 的跨进程 layer 渲染，压 UIView.alpha 根本碰不到它。
+    // 因此展开态改为「覆盖式」：以封面中心为准放大到展开态封面区，并用不透明底
+    // 盖住底层跨进程封面，让逐帧图真正代替专辑图。紧凑态行为完全不变。
+    if (cur == DIIslandExpanded && valid) {
+        CGFloat ch = container.bounds.size.height;
+        CGFloat base = MAX(r.size.width, r.size.height);
+        CGFloat side = MIN(MAX(base * 1.9f, ch * 0.28f), ch * 0.5f);
+        CGPoint c = CGPointMake(r.origin.x + r.size.width / 2.0f,
+                                r.origin.y + r.size.height / 2.0f);
+        r = CGRectMake(c.x - side / 2.0f, c.y - side / 2.0f, side, side);
+        inside = NO;
+    }
     anim.frame = r;
     anim.hidden = NO;
+    anim.opaque = (cur == DIIslandExpanded);
+    anim.backgroundColor = (cur == DIIslandExpanded) ? [UIColor blackColor] : [UIColor clearColor];
     [container bringSubviewToFront:anim];   // 系统后加的内容视图不能盖住逐帧层
     CGFloat cr = (inside && album) ? album.layer.cornerRadius : 0;
-    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
+    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) *
+                              ((cur == DIIslandExpanded) ? 0.12f : 0.22f);
 
     NSString *sig = DIFrameSignatureCached(dir);
     clip.fps = fps;
