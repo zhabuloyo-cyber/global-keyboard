@@ -220,17 +220,25 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1.0];
 
-    self.navigationItem.title = @"选择背景";
+    self.navigationItem.title = nil;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(closePanel)];
-    UIBarButtonItem *folderItem = [self fb_barItemWithTitle:@"文件夹"
-        icon:@"FBIconFilza.png" action:@selector(jumpToFolder)];
-    UIBarButtonItem *refreshItem = [self fb_barItemWithTitle:@"刷新"
-        icon:@"FBIconRefresh.png" action:@selector(reloadMedia)];
-    UIBarButtonItem *albumItem = [self fb_barItemWithTitle:@"相册"
-        icon:@"FBIconAlbum.png" action:@selector(openPhotoPicker)];
-    // 数组第一个显示在最右侧，因此从左到右为：相册 | 文件夹 | 刷新
-    self.navigationItem.rightBarButtonItems = @[refreshItem, folderItem, albumItem];
+
+    // 三个纯文字功能居中排列，带均匀间距；右侧留出等宽占位，保证 titleView 真正居中
+    UIButton *albumBtn = [self fb_textButtonWithTitle:@"相册" action:@selector(openPhotoPicker)];
+    UIButton *folderBtn = [self fb_textButtonWithTitle:@"文件夹" action:@selector(jumpToFolder)];
+    UIButton *refreshBtn = [self fb_textButtonWithTitle:@"刷新" action:@selector(reloadMedia)];
+    UIStackView *centerStack = [[UIStackView alloc] initWithArrangedSubviews:@[albumBtn, folderBtn, refreshBtn]];
+    centerStack.axis = UILayoutConstraintAxisHorizontal;
+    centerStack.alignment = UIStackViewAlignmentCenter;
+    centerStack.spacing = 22.0f;
+    [centerStack sizeToFit];
+    self.navigationItem.titleView = centerStack;
+
+    UIBarButtonItem *balanceSpace = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFixedSpace target:nil action:nil];
+    balanceSpace.width = 52.0f;
+    self.navigationItem.rightBarButtonItem = balanceSpace;
 
     UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
     layout.minimumInteritemSpacing = 12.0f;
@@ -281,31 +289,13 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     }
 }
 
-- (UIBarButtonItem *)fb_barItemWithTitle:(NSString *)title icon:(NSString *)name action:(SEL)action {
-    NSBundle *bundle = [NSBundle bundleForClass:[self class]];
-    UIImage *img = [UIImage imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil];
-    if (!img) img = [UIImage imageNamed:name];
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+- (UIButton *)fb_textButtonWithTitle:(NSString *)title action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor colorWithRed:0.0f green:0.48f blue:1.0f alpha:1.0f]
-               forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:15];
-    if (img) {
-        // 图标资源是 88px 无 @2x/@3x 后缀，直接加载会被当成 88pt 巨图；
-        // 缩到 22pt 并用 AlwaysOriginal 保留原色，避免被系统 tint 成纯蓝块。
-        CGFloat side = 22.0f;
-        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
-            initWithSize:CGSizeMake(side, side)];
-        UIImage *scaled = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            [img drawInRect:CGRectMake(0, 0, side, side)];
-        }];
-        [btn setImage:[scaled imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal]
-             forState:UIControlStateNormal];
-        btn.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
-    }
+    btn.titleLabel.font = [UIFont systemFontOfSize:16];
     [btn sizeToFit];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return [[UIBarButtonItem alloc] initWithCustomView:btn];
+    return btn;
 }
 
 - (void)closePanel {
