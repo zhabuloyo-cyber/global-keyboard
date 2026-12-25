@@ -3,22 +3,27 @@
 //  作者: 怂皮花蛋
 //
 //  Hook 点（来自 iOS 16.2 SpringBoard 实测类表 downloads/ios_dynamic_island_classes.md）：
-//    SBSystemApertureContainerView          岛容器（默认 125.33x36.67，展开 199.33x52.67）
+//    SBSystemApertureContainerView          岛容器（紧凑 125.33x36.67，展开 199.33x52.67）
 //    SBSystemApertureViewController        岛主控制器（兜底注入）
 //    _SBSystemApertureMagiciansCurtainView  挖孔黑色幕布（启用自定义背景时按需隐藏）
 //
+//  两种形态：紧凑岛 / 展开岛，按容器宽度区分，各自可设置图片或视频背景。
 //  配置优先级：剪贴板 DICFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
-//  设置面板字段：Enabled / DimAlpha / Mode / HideCurtain
-//               / ImagePath / ImageName / ImageToken / VideoPath / VideoName / VideoToken
-//  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）；素材落盘不限制大小，
-//  仅在落盘失败时用 base64 兜底，VideoB64 会解码到自身 Caches 再交给 AVPlayerLooper
-//  改完配置发 Darwin 通知 com.songpihuadan.islandbg.changed 即可实时刷新，无需 respring
+//  设置面板字段：Enabled / DimAlpha / HideCurtain
+//               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
+//  专属字段缺失时回退到旧全局字段（Mode / ImagePath / VideoPath），保证升级后原背景不丢。
+//  Mode=image|video|default 决定显示哪个素材（选中什么就是什么）。
+//  改完配置发 Darwin 通知 com.songpihuadan.islandbg.changed 即可实时刷新，无需 respring。
+//
+//  视频永远无音轨：AVMutableComposition 只拷视频轨 + MixWithOthers 兜底，
+//  不会激活独占音频会话、不会出声、不会打断其它 App。
 //
 
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
 
@@ -33,10 +38,93 @@ static NSInteger const kDIBGTag  = 0x44494231; // 'DIB1' 自定义背景容器
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 
+// 紧凑 125.33pt / 展开 199.33pt，取中间值区分
+static CGFloat const kDIExpandedMinWidth = 160.0f;
+
 // 私有类声明（Logos 用 objc_getClass 动态取，不需要头文件）
 @interface SBSystemApertureContainerView : UIView @end
 @interface SBSystemApertureViewController : UIViewController @end
 @interface _SBSystemApertureMagiciansCurtainView : UIView @end
+
+typedef NS_ENUM(NSInteger, DIIslandKind) {
+    DIIslandCompact  = 0,
+    DIIslandExpanded = 1,
+};
+
+static DIIslandKind DIKindForWidth(CGFloat w) {
+    return (w >= kDIExpandedMinWidth) ? DIIslandExpanded : DIIslandCompact;
+}
+static NSString * DISuffix(DIIslandKind kind) {
+    return (kind == DIIslandExpanded) ? @"Expanded" : @"Compact";
+}
+
+#pragma mark - 单个岛的配置
+
+@interface DIIslandConfig : NSObject
+@property (nonatomic) DIIslandKind kind;
+@property (nonatomic, strong) NSString *mode;        // image / video / default
+@property (nonatomic, strong) NSString *imagePath;
+@property (nonatomic, strong) NSString *videoPath;
+@property (nonatomic, strong) NSString *videoToken;
+@property (nonatomic, strong) UIImage *clipboardImage;
+- (BOOL)hasVideoBackground;
+- (BOOL)hasAnyBackground;
+- (UIImage *)currentImage;
+@end
+
+@implementation DIIslandConfig
+- (BOOL)hasVideoBackground {
+    if ([self.mode isEqualToString:@"image"]) return NO;
+    if (!self.videoPath.length) return NO;
+    return [[NSFileManager defaultManager] fileExistsAtPath:self.videoPath];
+}
+- (BOOL)hasAnyBackground {
+    if ([self hasVideoBackground]) return YES;
+    if (self.clipboardImage) return YES;
+    return (self.imagePath.length > 0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:self.imagePath]);
+}
+- (UIImage *)currentImage {
+    if (self.clipboardImage) return self.clipboardImage;
+    if (self.imagePath.length) return [UIImage imageWithContentsOfFile:self.imagePath];
+    return nil;
+}
+@end
+
+#pragma mark - 每个岛容器独立的播放器状态
+
+@interface DIHostState : NSObject
+@property (nonatomic) DIIslandKind kind;
+@property (nonatomic, strong) NSString *loadedVideoPath;
+@property (nonatomic, strong) NSString *loadedVideoToken;
+@property (nonatomic, strong) AVQueuePlayer *player;
+@property (nonatomic, strong) AVPlayerLooper *looper;
+@property (nonatomic, strong) AVPlayerLayer *playerLayer;
+- (void)stopVideo;
+@end
+
+@implementation DIHostState
+- (void)stopVideo {
+    [self.player pause];
+    self.player.muted = YES;
+    [self.playerLayer removeFromSuperlayer];
+    self.player = nil;
+    self.looper = nil;
+    self.playerLayer = nil;
+    self.loadedVideoPath = nil;
+    self.loadedVideoToken = nil;
+}
+@end
+
+static const char kDIHostStateKey = 0;
+static DIHostState * DIHostStateFor(UIView *host) {
+    DIHostState *s = objc_getAssociatedObject(host, &kDIHostStateKey);
+    if (!s) {
+        s = [DIHostState new];
+        objc_setAssociatedObject(host, &kDIHostStateKey, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return s;
+}
 
 #pragma mark - 配置状态
 
@@ -44,22 +132,12 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) CGFloat dim;
 @property (nonatomic) BOOL hideCurtain;
-@property (nonatomic, strong) NSString *imagePath;
-@property (nonatomic, strong) NSString *videoPath;
-@property (nonatomic, strong) NSString *mode; // image / video / default：选中什么就是什么
-@property (nonatomic, strong) UIImage *clipboardImage;
-@property (nonatomic, strong) NSString *loadedVideoPath;
-@property (nonatomic, strong) NSString *videoToken;
-@property (nonatomic, strong) NSString *loadedVideoToken;
-@property (nonatomic, strong) AVQueuePlayer *player;
-@property (nonatomic, strong) AVPlayerLooper *looper;
-@property (nonatomic, strong) AVPlayerLayer *playerLayer;
+@property (nonatomic, strong) DIIslandConfig *compact;
+@property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
 - (void)reload;
-- (UIImage *)currentImage;
-- (BOOL)hasVideoBackground;
+- (DIIslandConfig *)configForKind:(DIIslandKind)kind;
 - (BOOL)hasAnyBackground;
-- (void)stopVideo;
 - (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path;
 - (void)applyToView:(UIView *)host;
 @end
@@ -70,8 +148,7 @@ static NSString * DICachePath(void) {
     return [dir stringByAppendingPathComponent:@"di_islandbg_cfg.json"];
 }
 
-// 设置面板选的视频以 base64 走剪贴板，解码后落到 SpringBoard 自己的 Caches。
-// 文件名带版本标识，避免新视频覆盖旧文件后 AVPlayer 仍持有旧内容。
+// 旧版相册选择器以 base64 传视频；文件名带版本标识，避免新视频覆盖旧文件后 AVPlayer 仍持有旧内容。
 static NSString * DICacheVideoPath(NSString *token) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = p.firstObject ?: NSTemporaryDirectory();
@@ -88,7 +165,7 @@ static id DIConfigValue(NSDictionary *cfg, NSDictionary *file, NSString *key) {
     return file[key];
 }
 
-static void DICleanupCachedVideos(NSString *keepPath) {
+static void DICleanupCachedVideos(NSArray<NSString *> *keepPaths) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [DICacheVideoPath(@".tmp") stringByDeletingLastPathComponent];
     for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
@@ -96,7 +173,7 @@ static void DICleanupCachedVideos(NSString *keepPath) {
         BOOL legacy = [name isEqualToString:@"di_islandbg_video.mp4"];
         if (!versioned && !legacy) continue;
         NSString *path = [dir stringByAppendingPathComponent:name];
-        if (![path isEqualToString:keepPath]) [fm removeItemAtPath:path error:nil];
+        if (![keepPaths containsObject:path]) [fm removeItemAtPath:path error:nil];
     }
 }
 
@@ -118,6 +195,14 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
         [s reload];
     });
     return s;
+}
+
+- (DIIslandConfig *)configForKind:(DIIslandKind)kind {
+    return (kind == DIIslandExpanded) ? self.expanded : self.compact;
+}
+
+- (BOOL)hasAnyBackground {
+    return [self.compact hasAnyBackground] || [self.expanded hasAnyBackground];
 }
 
 - (void)reload {
@@ -150,42 +235,42 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.enabled     = (v = DIConfigValue(cfg, file, @"Enabled"))     ? [v boolValue]   : YES;
     self.dim         = (v = DIConfigValue(cfg, file, @"DimAlpha"))    ? [v floatValue]  : 0.25f;
     self.hideCurtain = (v = DIConfigValue(cfg, file, @"HideCurtain")) ? [v boolValue]   : YES;
-    self.imagePath   = (v = DIConfigValue(cfg, file, @"ImagePath"))   ? [v description] : kDIDefaultImage;
-    if (![self.imagePath isKindOfClass:[NSString class]] || self.imagePath.length == 0)
-        self.imagePath = kDIDefaultImage;
-    self.videoPath   = (v = DIConfigValue(cfg, file, @"VideoPath"))     ? [v description] : nil;
-    if (![self.videoPath isKindOfClass:[NSString class]] || self.videoPath.length == 0)
-        self.videoPath = nil;
 
-    // 显示模式：设置面板选什么就是什么；兼容旧的纯 base64 配置
-    NSString *m = DIConfigValue(cfg, file, @"Mode");
-    if (![m isKindOfClass:[NSString class]] || m.length == 0) m = nil;
-    if (!m && [DIConfigValue(cfg, file, @"VideoB64") length] > 0) m = @"video";
-    else if (!m && [DIConfigValue(cfg, file, @"ImageB64") length] > 0) m = @"image";
-    self.mode = m ?: @"default";
+    // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
+    NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
+    if (![legacyMode isKindOfClass:[NSString class]] || legacyMode.length == 0) legacyMode = nil;
+    id legacyVB64 = DIConfigValue(cfg, file, @"VideoB64");
+    id legacyIB64 = DIConfigValue(cfg, file, @"ImageB64");
+    if (!legacyMode && [legacyVB64 isKindOfClass:[NSString class]] && [legacyVB64 length] > 0) legacyMode = @"video";
+    else if (!legacyMode && [legacyIB64 isKindOfClass:[NSString class]] && [legacyIB64 length] > 0) legacyMode = @"image";
+    NSString *legacyModeFinal = legacyMode ?: @"default";
 
-    // 旧版相册选择器以 base64 传图；只有当前模式为 image 时才使用，避免旧缓存盖住新选择。
-    UIImage *b64img = nil;
-    NSString *b64 = cfg[@"ImageB64"];
-    if ([self.mode isEqualToString:@"image"] && [b64 isKindOfClass:[NSString class]] && b64.length > 100) {
-        NSData *imgData = [[NSData alloc] initWithBase64EncodedString:b64
+    NSString *legacyImagePath = DIConfigValue(cfg, file, @"ImagePath");
+    if (![legacyImagePath isKindOfClass:[NSString class]] || legacyImagePath.length == 0)
+        legacyImagePath = kDIDefaultImage;
+    NSString *legacyVideoPath = DIConfigValue(cfg, file, @"VideoPath");
+    if (![legacyVideoPath isKindOfClass:[NSString class]] || legacyVideoPath.length == 0)
+        legacyVideoPath = nil;
+    NSString *legacyVideoToken = cfg[@"VideoToken"] ?: legacyVideoPath ?: @"";
+
+    // 旧版 base64 图片/视频兼容（作用于全局回退值）
+    UIImage *legacyClipboardImage = nil;
+    if ([legacyModeFinal isEqualToString:@"image"] &&
+        [legacyIB64 isKindOfClass:[NSString class]] && [legacyIB64 length] > 100) {
+        NSData *imgData = [[NSData alloc] initWithBase64EncodedString:legacyIB64
                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        if (imgData) b64img = [UIImage imageWithData:imgData];
+        if (imgData) legacyClipboardImage = [UIImage imageWithData:imgData];
     }
-    self.clipboardImage = b64img;
-
-    // 4) 视频 base64（仅兼容旧配置）：素材目录直接使用 VideoPath，不经过这里。
     static NSString *sDILastVideoToken = nil;
-    NSString *b64v = cfg[@"VideoB64"];
-    if ([self.mode isEqualToString:@"video"] &&
-        [b64v isKindOfClass:[NSString class]] && b64v.length > 1000) {
-        NSData *vd = [[NSData alloc] initWithBase64EncodedString:b64v
+    if ([legacyModeFinal isEqualToString:@"video"] &&
+        [legacyVB64 isKindOfClass:[NSString class]] && [legacyVB64 length] > 1000) {
+        NSData *vd = [[NSData alloc] initWithBase64EncodedString:legacyVB64
                                                          options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (vd) {
             NSString *token = cfg[@"VideoToken"];
             if (![token isKindOfClass:[NSString class]] || token.length == 0) {
                 token = [NSString stringWithFormat:@"%lu_%lu",
-                         (unsigned long)b64v.hash, (unsigned long)b64v.length];
+                         (unsigned long)[legacyVB64 hash], (unsigned long)[legacyVB64 length]];
             }
             NSString *vp = DICacheVideoPath(token);
             if (![token isEqualToString:sDILastVideoToken] ||
@@ -194,71 +279,71 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
                 sDILastVideoToken = [token copy];
                 DILog(@"video decoded -> %@ (%lu bytes)", vp, (unsigned long)vd.length);
             }
-            self.videoPath = vp;
+            legacyVideoPath = vp;
+            legacyVideoToken = token;
         }
     } else {
         sDILastVideoToken = nil;
     }
 
-    // 设置面板直传素材数据，VideoToken 用于强制重建播放器。
-    self.videoToken = cfg[@"VideoToken"] ?: self.videoPath ?: @"";
+    for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
+        NSString *sfx = DISuffix((DIIslandKind)k);
+        // 专属字段优先；缺失才回退旧全局字段（空字符串是「明确清除」，不回退）
+        id (^val)(NSString *) = ^id(NSString *base) {
+            NSString *key = [base stringByAppendingString:sfx];
+            id x = DIConfigValue(cfg, file, key);
+            if (x == nil) x = DIConfigValue(cfg, file, base);
+            return x;
+        };
 
-    // 视频背景被清除时彻底释放播放器，杜绝后台残留声音与旧画面。
-    if (![self hasVideoBackground]) {
-        [self stopVideo];
-        DICleanupCachedVideos(nil);
-    } else {
-        DICleanupCachedVideos(self.videoPath);
+        DIIslandConfig *c = [self configForKind:(DIIslandKind)k];
+        if (!c) {
+            c = [DIIslandConfig new];
+            c.kind = (DIIslandKind)k;
+            if (k == DIIslandCompact) self.compact = c; else self.expanded = c;
+        }
+
+        NSString *m = val(@"Mode");
+        if (![m isKindOfClass:[NSString class]] || m.length == 0) m = nil;
+        c.mode = m ?: legacyModeFinal;
+
+        NSString *ip = val(@"ImagePath");
+        if (![ip isKindOfClass:[NSString class]] || ip.length == 0) ip = nil;
+        c.imagePath = ip ?: legacyImagePath;
+
+        NSString *vp2 = val(@"VideoPath");
+        if (![vp2 isKindOfClass:[NSString class]] || vp2.length == 0) vp2 = nil;
+        c.videoPath = vp2 ?: legacyVideoPath;
+        NSString *tk = val(@"VideoToken");
+        if (![tk isKindOfClass:[NSString class]] || tk.length == 0) tk = nil;
+        c.videoToken = tk ?: c.videoPath ?: legacyVideoToken;
+
+        // 专属字段完全没出现过时才允许继承旧的 base64 图片
+        BOOL hasOwn = (DIConfigValue(cfg, file, [@"ImagePath" stringByAppendingString:sfx]) != nil) ||
+                      (DIConfigValue(cfg, file, [@"Mode" stringByAppendingString:sfx]) != nil);
+        c.clipboardImage = hasOwn ? nil : legacyClipboardImage;
     }
 
-    DILog(@"reload enabled=%d dim=%.2f mode=%@ image=%@ clipImage=%@ video=%@ curtain=%d",
-          self.enabled, self.dim, self.mode, self.imagePath, b64img ? @"yes" : @"no",
-          self.videoPath, self.hideCurtain);
-}
+    NSMutableArray *keep = [NSMutableArray array];
+    for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
+        DIIslandConfig *c = [self configForKind:(DIIslandKind)k];
+        if ([c hasVideoBackground] && c.videoPath.length) [keep addObject:c.videoPath];
+    }
+    DICleanupCachedVideos(keep);
 
-- (UIImage *)currentImage {
-    if (self.clipboardImage) return self.clipboardImage;
-    if (self.imagePath.length) return [UIImage imageWithContentsOfFile:self.imagePath];
-    return nil;
-}
-
-- (BOOL)hasVideoBackground {
-    if ([self.mode isEqualToString:@"image"]) return NO;
-    if (!self.videoPath.length) return NO;
-    return [[NSFileManager defaultManager] fileExistsAtPath:self.videoPath];
-}
-
-- (BOOL)hasAnyBackground {
-    if ([self hasVideoBackground]) return YES;
-    if (self.clipboardImage) return YES;
-    return (self.imagePath.length > 0 &&
-            [[NSFileManager defaultManager] fileExistsAtPath:self.imagePath]);
-}
-
-- (void)stopVideo {
-    [self.player pause];
-    self.player.muted = YES;
-    [self.playerLayer removeFromSuperlayer];
-    self.player = nil;
-    self.looper = nil;
-    self.playerLayer = nil;
-    self.loadedVideoPath = nil;
-    self.loadedVideoToken = nil;
+    DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
+          self.enabled, self.dim, self.hideCurtain,
+          self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
 }
 
 // 永远生成「无音轨」playerItem。
 // AVPlayer 只要 item 里带音轨，就会隐式激活宿主进程(SpringBoard)的 AVAudioSession
-// 并向系统申请音频焦点；q.muted = YES 只是把输出音量置零，并不会释放这个会话，
-// 于是其它 App 会收到 AVAudioSessionInterruptionNotification 被打断，
-// 反过来 SpringBoard 会话被抢占时 AVPlayer 也会被系统暂停且不会自动恢复。
-// 只拷贝视频轨到 AVMutableComposition，从源头让播放器完全不碰音频会话。
+// 并申请音频焦点；q.muted = YES 只是把输出音量置零，并不会释放这个会话。
+// AVAsset 的 tracks 是异步加载的，必须等加载完成，且任何失败路径都不能 fallback
+// 到 [AVPlayerItem playerItemWithURL:]（那会带回原始音轨、打断其它 App）。
 - (AVPlayerItem *)di_mutedItemForVideoAtPath:(NSString *)path {
     NSURL *url = [NSURL fileURLWithPath:path];
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
-    // AVAsset 的 tracks 是异步加载的：首次同步读取常返回空数组。
-    // 旧实现据此 fallback 到 [AVPlayerItem playerItemWithURL:]，把原始音轨
-    // 带回 AVPlayer，隐式激活 SpringBoard 的 AVAudioSession 并打断其它 App。
-    // 这里必须等加载完成；且任何失败路径都只返回「仅视频轨」的 composition。
     if ([asset statusOfValueForKey:@"tracks" error:nil] != AVKeyValueStatusLoaded) {
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration"]
@@ -291,6 +376,11 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 }
 
 - (void)applyToView:(UIView *)host {
+    DIIslandKind kind = DIKindForWidth(host.bounds.size.width);
+    DIIslandConfig *cfg = [self configForKind:kind];
+    DIHostState *hs = DIHostStateFor(host);
+    hs.kind = kind;
+
     // 图片层
     UIImageView *iv = (UIImageView *)[host viewWithTag:kDIIVTag];
     if (!iv) {
@@ -304,18 +394,18 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     }
     iv.frame = host.bounds;
 
-    NSString *vp = self.videoPath;
+    NSString *vp = cfg.videoPath;
     BOOL videoOK = (vp.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:vp]);
     BOOL wantVideo;
-    if ([self.mode isEqualToString:@"video"]) wantVideo = YES;
-    else if ([self.mode isEqualToString:@"image"]) wantVideo = NO;
+    if ([cfg.mode isEqualToString:@"video"]) wantVideo = YES;
+    else if ([cfg.mode isEqualToString:@"image"]) wantVideo = NO;
     else wantVideo = videoOK; // default 兼容 plist 手动配的 VideoPath
 
     if (wantVideo && videoOK) {
-        if (!self.playerLayer || ![vp isEqualToString:self.loadedVideoPath] ||
-            ![self.videoToken isEqualToString:self.loadedVideoToken]) {
-            [self.playerLayer removeFromSuperlayer];
-            [self.player pause];
+        if (!hs.playerLayer || ![vp isEqualToString:hs.loadedVideoPath] ||
+            ![cfg.videoToken isEqualToString:hs.loadedVideoToken]) {
+            [hs.playerLayer removeFromSuperlayer];
+            [hs.player pause];
             // 兜底：即使 AVFoundation 仍为视频播放隐式激活 SpringBoard 的音频会话，
             // 也让它使用可混音类别，系统便不会向其它 App 发中断。
             AVAudioSession *sess = [AVAudioSession sharedInstance];
@@ -330,26 +420,25 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
             AVPlayerLayer *pl = [AVPlayerLayer playerLayerWithPlayer:q];
             pl.videoGravity = AVLayerVideoGravityResizeAspectFill;
-            self.player = q;
-            self.looper = looper;
-            self.playerLayer = pl;
-            self.loadedVideoPath = vp;
-            self.loadedVideoToken = self.videoToken;
-            DILog(@"video layer created: %@ token=%@ (no audio track, mixWithOthers)", vp, self.videoToken);
+            hs.player = q;
+            hs.looper = looper;
+            hs.playerLayer = pl;
+            hs.loadedVideoPath = vp;
+            hs.loadedVideoToken = cfg.videoToken;
+            DILog(@"video layer created (%@): %@ token=%@ (no audio track, mixWithOthers)",
+                  DISuffix(kind), vp, cfg.videoToken);
         }
-        if (self.playerLayer.superlayer != host.layer) {
-            [host.layer insertSublayer:self.playerLayer atIndex:0];
+        if (hs.playerLayer.superlayer != host.layer) {
+            [host.layer insertSublayer:hs.playerLayer atIndex:0];
         }
-        self.playerLayer.frame = host.bounds;
-        self.player.muted = YES;
-        [self.player play];                 // 灵动岛常驻，视频循环播放
+        hs.playerLayer.frame = host.bounds;
+        hs.player.muted = YES;
+        [hs.player play];
         iv.hidden = YES;
     } else {
-        // 无视频（包括 Mode=image/default、视频已清除）时销毁全部播放器对象。
-        [self stopVideo];
+        [hs stopVideo];
         iv.hidden = NO;
-        UIImage *img = [self currentImage];
-        iv.image = img;
+        iv.image = [cfg currentImage];
         iv.backgroundColor = [UIColor clearColor];
     }
 
@@ -409,11 +498,14 @@ static void DIAttachBackground(UIView *container) {
         // 放最底层，不遮挡岛内的正在播放/充电/专注等内容
         [container insertSubview:custom atIndex:0];
         [DIBackgroundViews() addObject:custom];
-        DILog(@"background attached to %@ frame=%@", [container class],
-              NSStringFromCGRect(container.frame));
+        DILog(@"background attached to %@ frame=%@ kind=%@", [container class],
+              NSStringFromCGRect(container.frame), DISuffix(DIKindForWidth(container.bounds.size.width)));
     }
-    if (!st.enabled || ![st hasAnyBackground]) {
+    DIIslandKind kind = DIKindForWidth(container.bounds.size.width);
+    DIIslandConfig *cfg = [st configForKind:kind];
+    if (!st.enabled || ![cfg hasAnyBackground]) {
         custom.hidden = YES;
+        [DIHostStateFor(custom) stopVideo];
         return;
     }
     custom.hidden = NO;
@@ -434,46 +526,45 @@ static void DIFindContainer(UIView *root) {
 }
 
 static void DIRefreshVisible(void) {
-    DIState *st = [DIState shared];
     for (UIView *v in [DIBackgroundViews() copy]) {
-        if (!v.superview) continue;
-        v.frame = v.superview.bounds;
-        DIApplyCorner(v, v.superview);
-        if (st.enabled && [st hasAnyBackground]) {
-            v.hidden = NO;
-            [st applyToView:v];
-        } else {
-            v.hidden = YES;
-            [st stopVideo];
-        }
-        [v.superview setNeedsLayout];
+        UIView *container = v.superview;
+        if (!container) continue;
+        v.frame = container.bounds;
+        DIApplyCorner(v, container);
+        DIAttachBackground(container);
+        [container setNeedsLayout];
     }
 }
 
 // 播放保活：无音轨 composition 已让播放器不碰音频会话，但锁屏/息屏、内存压力、
 // 其它进程抢占解码资源仍可能把 AVPlayer 挂起（rate 归零且不会自动恢复），
-// 表现为「灵动岛视频播放一会儿就暂停」。定时检查并恢复，坏掉的 item 则重建。
+// 表现为「灵动岛视频播放一会儿就暂停」。逐个岛容器检查并恢复，坏掉的 item 则重建。
 static NSTimeInterval sDILastRebuild = 0;
 
 static void DIKeepAliveTick(void) {
     DIState *st = [DIState shared];
-    AVQueuePlayer *p = st.player;
-    if (!st.enabled || !p || !st.playerLayer) return;
-    if (![st hasVideoBackground]) return;
-    if (p.error || p.status == AVPlayerStatusFailed ||
-        p.currentItem.status == AVPlayerItemStatusFailed) {
-        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (now - sDILastRebuild > 5.0) {
-            sDILastRebuild = now;
-            st.loadedVideoPath = nil;  // 触发 applyToView 重建播放器
-            DIRefreshVisible();
-            DILog(@"video player rebuilt by keepAlive");
+    if (!st.enabled) return;
+    for (UIView *v in [DIBackgroundViews() copy]) {
+        DIHostState *hs = DIHostStateFor(v);
+        AVQueuePlayer *p = hs.player;
+        if (!p || !hs.playerLayer || !v.superview) continue;
+        DIIslandConfig *cfg = [st configForKind:hs.kind];
+        if (![cfg hasVideoBackground]) continue;
+        if (p.error || p.status == AVPlayerStatusFailed ||
+            p.currentItem.status == AVPlayerItemStatusFailed) {
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (now - sDILastRebuild > 5.0) {
+                sDILastRebuild = now;
+                hs.loadedVideoPath = nil;  // 触发 applyToView 重建播放器
+                DIRefreshVisible();
+                DILog(@"video player rebuilt by keepAlive (%@)", DISuffix(hs.kind));
+            }
+            continue;
         }
-        return;
-    }
-    if (p.rate < 0.01) {
-        [p play];
-        DILog(@"video resumed by keepAlive");
+        if (p.rate < 0.01) {
+            [p play];
+            DILog(@"video resumed by keepAlive (%@)", DISuffix(hs.kind));
+        }
     }
 }
 
@@ -488,6 +579,16 @@ static void DIKeepAliveTick(void) {
 }
 
 - (void)layoutSubviews {
+    %orig;
+    DIAttachBackground(self);
+}
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    DIAttachBackground(self);
+}
+
+- (void)setBounds:(CGRect)bounds {
     %orig;
     DIAttachBackground(self);
 }

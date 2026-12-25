@@ -199,21 +199,33 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 
 @interface DIMediaPreviewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 @property (nonatomic, copy) NSString *mediaDir;
+@property (nonatomic) NSInteger targetIsland;   // 0 紧凑岛 / 1 展开岛
 @property (nonatomic, strong) NSArray<DIMediaItem *> *items;
 @property (nonatomic, strong) UICollectionView *collectionView;
 @property (nonatomic, strong) UILabel *emptyLabel;
 @property (nonatomic) CGFloat lastLayoutWidth;
+- (NSString *)di_key:(NSString *)base;
 @end
 
 @implementation DIMediaPreviewController
 
 - (instancetype)initWithMediaDirectory:(NSString *)directory {
+    return [self initWithMediaDirectory:directory targetIsland:0];
+}
+
+- (instancetype)initWithMediaDirectory:(NSString *)directory targetIsland:(NSInteger)island {
     self = [super initWithNibName:nil bundle:nil];
     if (self) {
         _mediaDir = [directory copy] ?: [kDIMediaDir copy];
+        _targetIsland = (island == 1) ? 1 : 0;
         _items = @[];
     }
     return self;
+}
+
+// 配置字段带岛后缀：ModeCompact / VideoPathExpanded ...
+- (NSString *)di_key:(NSString *)base {
+    return [base stringByAppendingString:(self.targetIsland == 1 ? @"Expanded" : @"Compact")];
 }
 
 - (void)viewDidLoad {
@@ -405,11 +417,14 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 
 - (BOOL)isItemCurrent:(DIMediaItem *)item {
     NSDictionary *cfg = DIPrefsReadConfig();
-    NSString *mode = cfg[@"Mode"];
+    if (!cfg) return NO;
+    NSString *mode = cfg[[self di_key:@"Mode"]] ?: cfg[@"Mode"];
     if (item.isVideo) {
-        return [mode isEqualToString:@"video"] && [cfg[@"VideoPath"] isEqualToString:item.path];
+        return [mode isEqualToString:@"video"] &&
+               [cfg[[self di_key:@"VideoPath"]] isEqualToString:item.path];
     }
-    return [mode isEqualToString:@"image"] && [cfg[@"ImagePath"] isEqualToString:item.path];
+    return [mode isEqualToString:@"image"] &&
+           [cfg[[self di_key:@"ImagePath"]] isEqualToString:item.path];
 }
 
 - (void)applyItem:(DIMediaItem *)item {
@@ -420,27 +435,36 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     NSMutableDictionary *cfg = DIPrefsMutableConfig();
     NSString *token = [[NSUUID UUID] UUIDString];
 
-    // 每次只保留当前选中素材；另一类字段显式清空，避免旧缓存被回退使用。
+    // 只写当前岛的专属字段；该岛另一类字段显式清空，另一岛的配置完全不受影响。
+    NSString *kMode       = [self di_key:@"Mode"];
+    NSString *kVideoPath  = [self di_key:@"VideoPath"];
+    NSString *kVideoName  = [self di_key:@"VideoName"];
+    NSString *kVideoToken = [self di_key:@"VideoToken"];
+    NSString *kVideoB64   = [self di_key:@"VideoB64"];
+    NSString *kImagePath  = [self di_key:@"ImagePath"];
+    NSString *kImageName  = [self di_key:@"ImageName"];
+    NSString *kImageToken = [self di_key:@"ImageToken"];
+    NSString *kImageB64   = [self di_key:@"ImageB64"];
     if (isVideo) {
-        cfg[@"Mode"] = @"video";
-        cfg[@"VideoPath"] = path;
-        cfg[@"VideoName"] = name;
-        cfg[@"VideoToken"] = token;
-        cfg[@"VideoB64"] = @"";
-        cfg[@"ImagePath"] = @"";
-        cfg[@"ImageName"] = @"";
-        cfg[@"ImageToken"] = @"";
-        cfg[@"ImageB64"] = @"";
+        cfg[kMode] = @"video";
+        cfg[kVideoPath] = path;
+        cfg[kVideoName] = name;
+        cfg[kVideoToken] = token;
+        cfg[kVideoB64] = @"";
+        cfg[kImagePath] = @"";
+        cfg[kImageName] = @"";
+        cfg[kImageToken] = @"";
+        cfg[kImageB64] = @"";
     } else {
-        cfg[@"Mode"] = @"image";
-        cfg[@"ImagePath"] = path;
-        cfg[@"ImageName"] = name;
-        cfg[@"ImageToken"] = token;
-        cfg[@"ImageB64"] = @"";
-        cfg[@"VideoPath"] = @"";
-        cfg[@"VideoName"] = @"";
-        cfg[@"VideoToken"] = @"";
-        cfg[@"VideoB64"] = @"";
+        cfg[kMode] = @"image";
+        cfg[kImagePath] = path;
+        cfg[kImageName] = name;
+        cfg[kImageToken] = token;
+        cfg[kImageB64] = @"";
+        cfg[kVideoPath] = @"";
+        cfg[kVideoName] = @"";
+        cfg[kVideoToken] = @"";
+        cfg[kVideoB64] = @"";
     }
 
     if (!DIPrefsWriteConfig(cfg)) {

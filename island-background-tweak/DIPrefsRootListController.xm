@@ -152,28 +152,45 @@ static UIImage * DIRowIcon(NSString *name) {
 
 #pragma mark - 素材预览 / 清除
 
-- (void)openPreview:(id)sender {
-    DIMediaPreviewController *vc = [[DIMediaPreviewController alloc] initWithMediaDirectory:kDIMediaDir];
+// 紧凑岛 / 展开岛各自打开预览面板，面板里选中什么就设为该岛的背景。
+- (void)openCompactPreview:(id)sender {
+    [self openPreviewForIsland:0];
+}
+
+- (void)openExpandedPreview:(id)sender {
+    [self openPreviewForIsland:1];
+}
+
+- (void)openPreviewForIsland:(NSInteger)island {
+    DIMediaPreviewController *vc = [[DIMediaPreviewController alloc]
+        initWithMediaDirectory:kDIMediaDir targetIsland:island];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)clearMedia:(id)sender {
+- (void)clearCompactMedia:(id)sender {
+    [self clearMediaForIsland:0];
+}
+
+- (void)clearExpandedMedia:(id)sender {
+    [self clearMediaForIsland:1];
+}
+
+- (void)clearMediaForIsland:(NSInteger)island {
+    NSString *sfx = (island == 1) ? @"Expanded" : @"Compact";
     NSMutableDictionary *cfg = DIPrefsMutableConfig();
-    // 必须写显式空值：仅删字段会让 SpringBoard 回退到旧 plist/旧缓存。
-    cfg[@"Mode"] = @"default";
-    cfg[@"ImageB64"] = @"";
-    cfg[@"ImagePath"] = @"";
-    cfg[@"ImageName"] = @"";
-    cfg[@"ImageToken"] = @"";
-    cfg[@"VideoB64"] = @"";
-    cfg[@"VideoPath"] = @"";
-    cfg[@"VideoName"] = @"";
-    cfg[@"VideoToken"] = @"";
+    // 必须写显式空值：仅删字段会让 SpringBoard 回退到旧全局配置/旧 plist。
+    cfg[[@"Mode" stringByAppendingString:sfx]] = @"default";
+    for (NSString *base in @[@"ImageB64", @"ImagePath", @"ImageName", @"ImageToken",
+                              @"VideoB64", @"VideoPath", @"VideoName", @"VideoToken"]) {
+        cfg[[base stringByAppendingString:sfx]] = @"";
+    }
     if (DIPrefsWriteConfig(cfg)) {
         DIPrefsNotify();
-        [self showTitle:@"已清除当前背景" msg:@"已恢复系统默认灵动岛，素材文件夹里的文件不会被删除。"];
+        [self showTitle:@"已清除背景"
+                    msg:[NSString stringWithFormat:@"%@已恢复系统默认外观，素材文件夹里的文件不会被删除。",
+                         (island == 1) ? @"展开岛" : @"紧凑岛"]];
     } else {
         [self showTitle:@"写入失败" msg:@"配置无法写入剪贴板，请重试"];
     }

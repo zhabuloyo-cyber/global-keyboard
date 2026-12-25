@@ -12,8 +12,9 @@
 //  写入后发 Darwin 通知 com.songpihuadan.islandbg.changed，
 //  SpringBoard 里的 tweak 收到后 reload + 刷新已存在的灵动岛背景。
 //
-//  配置字段： Enabled / DimAlpha / Mode / HideCurtain
-//            / ImageB64 / ImageName / ImageToken / VideoB64 / VideoName / VideoToken
+//  配置字段： Enabled / DimAlpha / HideCurtain
+//            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
+//  紧凑岛与展开岛各一套，专属字段缺失时 SpringBoard 回退到旧全局字段。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。
 //  素材数据通过配置直接传递（不依赖跨进程文件路径），同时留存到 kDIMediaDir。
@@ -92,24 +93,34 @@ static inline void DIPrefsNotify(void) {
         (__bridge CFStringRef)kDINotifyName, NULL, NULL, true);
 }
 
-// 当前配置的可读摘要（状态按钮用）
+// 当前配置的可读摘要（两个岛分别显示）
+static inline NSString * DIPrefsIslandText(NSDictionary *cfg, NSString *sfx) {
+    NSString * (^val)(NSString *) = ^NSString *(NSString *base) {
+        id x = cfg[[base stringByAppendingString:sfx]];
+        if (!x) x = cfg[base];
+        return [x isKindOfClass:[NSString class]] ? x : nil;
+    };
+    NSString *mode = val(@"Mode") ?: @"default";
+    NSString *vp = val(@"VideoPath");
+    NSString *ip = val(@"ImagePath");
+    if ([mode isEqualToString:@"video"] && vp.length > 0) {
+        NSString *name = val(@"VideoName");
+        if (name.length == 0) name = [vp lastPathComponent];
+        return [NSString stringWithFormat:@"视频 · %@", name ?: @"自定义视频"];
+    }
+    if ([mode isEqualToString:@"image"] && ip.length > 0) {
+        NSString *name = val(@"ImageName");
+        if (name.length == 0) name = [ip lastPathComponent];
+        return [NSString stringWithFormat:@"图片 · %@", name ?: @"自定义图片"];
+    }
+    return @"系统默认背景";
+}
+
 static inline NSString * DIPrefsStatusText(void) {
-    NSDictionary *cfg = DIPrefsReadConfig();
+    NSDictionary *cfg = DIPrefsReadConfig() ?: @{};
     BOOL on = cfg[@"Enabled"] ? [cfg[@"Enabled"] boolValue] : YES;
     CGFloat dim = cfg[@"DimAlpha"] ? [cfg[@"DimAlpha"] floatValue] : 0.25f;
-    NSString *mode = cfg[@"Mode"] ?: @"default";
-    NSString *media = @"系统默认背景";
-    if ([mode isEqualToString:@"video"] &&
-        ([cfg[@"VideoPath"] length] > 0 || [cfg[@"VideoB64"] length] > 1000)) {
-        NSString *name = cfg[@"VideoName"];
-        if (name.length == 0) name = [cfg[@"VideoPath"] lastPathComponent];
-        media = [NSString stringWithFormat:@"视频 · %@", name ?: @"自定义视频"];
-    } else if ([mode isEqualToString:@"image"] &&
-               ([cfg[@"ImagePath"] length] > 0 || [cfg[@"ImageB64"] length] > 100)) {
-        NSString *name = cfg[@"ImageName"];
-        if (name.length == 0) name = [cfg[@"ImagePath"] lastPathComponent];
-        media = [NSString stringWithFormat:@"图片 · %@", name ?: @"自定义图片"];
-    }
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n当前背景：%@\n素材文件夹：%@",
-            on ? @"开" : @"关", dim * 100, media, kDIMediaDir];
+    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n紧凑岛：%@\n展开岛：%@\n素材文件夹：%@",
+            on ? @"开" : @"关", dim * 100,
+            DIPrefsIslandText(cfg, @"Compact"), DIPrefsIslandText(cfg, @"Expanded"), kDIMediaDir];
 }

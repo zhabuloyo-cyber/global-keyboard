@@ -54,7 +54,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>背景素材文件夹</string>
+			<string>紧凑岛</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -64,7 +64,7 @@
 			<key>label</key>
 			<string>预览并选择背景</string>
 			<key>action</key>
-			<string>openPreview:</string>
+			<string>openCompactPreview:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -72,9 +72,35 @@
 			<key>icon</key>
 			<string>DIIconClear.png</string>
 			<key>label</key>
-			<string>清除当前背景</string>
+			<string>清除紧凑岛背景</string>
 			<key>action</key>
-			<string>clearMedia:</string>
+			<string>clearCompactMedia:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>展开岛</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+			<key>label</key>
+			<string>预览并选择背景</string>
+			<key>action</key>
+			<string>openExpandedPreview:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>icon</key>
+			<string>DIIconClear.png</string>
+			<key>label</key>
+			<string>清除展开岛背景</string>
+			<key>action</key>
+			<string>clearExpandedMedia:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
