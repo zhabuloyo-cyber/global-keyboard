@@ -1466,30 +1466,51 @@ static BOOL DIRemoteReportedAlive(void) {
     NSString *s = DISharedString(@"remote.txt");
     return s.length > 0;
 }
-static void DIRemoteWriteStatus(NSString *s) {
-    DIWriteSharedString(@"remote.txt", s);
-    // 诊断用，主机侧探针可读；即使被清空也不影响 alive 判定
+static NSString *sDIRemoteLastStatus = nil;
+// 0.0.24：设备上有进程周期性整体覆写 generalPasteboard，状态 item 会被冲掉。
+// 远端 1 秒 tick 会用最近一次状态把它补回，保证主机侧探针随时能读。
+static void DIRemoteEnsureStatusItem(void) {
+    if (!sDIRemoteLastStatus) return;
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
     for (NSDictionary *item in pb.items)
         if (item[kDIRemoteStateType]) return;
-    [pb addItems:@[@{kDIRemoteStateType: s}]];
+    [pb addItems:@[@{kDIRemoteStateType: sDIRemoteLastStatus}]];
+}
+static void DIRemoteWriteStatus(NSString *s) {
+    sDIRemoteLastStatus = [s copy];
+    DIWriteSharedString(@"remote.txt", s);
+    DIRemoteEnsureStatusItem();
 }
 static void DIRemoteReportLoaded(void) {
     DIRemoteWriteStatus(@"LOADED");
     DIRemoteHeartbeat();
     DILog(@"remote process loaded (shared file + heartbeat)");
 }
-static void DIRemoteReport(UIView *host, CGRect r, NSUInteger frames) {
+// 0.0.24 诊断增强：把 content/host 的真实几何与 transform 一起带出来，
+// 便于判断「逐帧铺满整岛」是 frame 变大还是父视图 transform 连带放大。
+static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUInteger frames) {
     static NSString *last = nil;
-    NSString *s = [NSString stringWithFormat:@"OK|%@|%@|%lu",
-                   [host class], NSStringFromCGRect(r), (unsigned long)frames];
+    CGRect win = content ? [content convertRect:content.bounds toView:nil] : CGRectZero;
+    NSString *s = [NSString stringWithFormat:
+        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@|%lu",
+        [host class], [content class],
+        NSStringFromCGRect(animRect),
+        content ? NSStringFromCGRect(content.frame) : @"nil",
+        NSStringFromCGRect(host.bounds),
+        NSStringFromCGAffineTransform(host.transform),
+        NSStringFromCGRect(win),
+        (unsigned long)frames];
     if ([s isEqualToString:last]) return;
     last = [s copy];
     DIRemoteWriteStatus(s);
     DIRemoteHeartbeat();
     DILog(@"remote status reported %@", s);
 }
-static CGFloat const kDIRemoteMinSide = 34.0f;  // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
+static CGFloat const kDIRemoteMinSide = 34.0f;   // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
+// 0.0.24：展开动画期间 artworkView / 容器会被放大到接近整块岛，
+// 直接 anim.frame = content.frame 会让逐帧层跟着铺满整个岛（用户实机反馈）。
+// 逐帧层只做「专辑封面替身」，边长必须锁在受控范围内。
+static CGFloat const kDIRemoteMaxSide = 140.0f;
 
 static NSDictionary * DIRemoteConfig(void) {
     NSData *d = DISharedData(@"config.json");
@@ -1613,13 +1634,27 @@ static void DIRemoteAttach(UIView *host) {
             if (v.tag != kDIFrameTag && [v isKindOfClass:[UIImageView class]]) { content = v; break; }
         }
     }
-    CGRect r = content ? content.frame : host.bounds;
-    BOOL big = (r.size.width >= kDIRemoteMinSide && r.size.height >= kDIRemoteMinSide);
-    if (!on || !big || host.hidden || host.alpha < 0.01) {
+    // 0.0.24：绝不退回 host.bounds —— 它往往就是整块展开岛，是「逐帧铺满整岛」的根源。
+    CGRect src = content ? content.frame : CGRectZero;
+    BOOL big = (src.size.width >= kDIRemoteMinSide && src.size.height >= kDIRemoteMinSide);
+    if (!on || !content || !big || host.hidden || host.alpha < 0.01) {
         if (clip) { [clip stop]; [clip restoreAlbum]; }
         if (anim) anim.hidden = YES;
         return;
     }
+    // 以真实封面中心为锚、边长锁在 [min,max] 的方块。展开动画把 artworkView
+    // 放大到接近整岛时，逐帧层不再跟着放大；center 不动，两者视觉中心始终对齐。
+    CGFloat side = MIN(src.size.width, src.size.height);
+    side = MIN(kDIRemoteMaxSide, MAX(kDIRemoteMinSide, side));
+    // convertRect:toView:nil 会带上父链 transform，拿到的是屏幕上的视觉尺寸；
+    // 若祖先视图正在做展开缩放，按同比例缩小 anim，抵消连带放大。
+    CGRect win = [content convertRect:content.bounds toView:nil];
+    CGFloat vis = MIN(win.size.width, win.size.height);
+    if (vis > kDIRemoteMaxSide * 1.15f && vis > 0)
+        side = MAX(kDIRemoteMinSide * 0.5f, side * (kDIRemoteMaxSide / vis));
+    CGPoint ctr = CGPointMake(src.origin.x + src.size.width / 2.0f,
+                              src.origin.y + src.size.height / 2.0f);
+    CGRect r = CGRectMake(ctr.x - side / 2.0f, ctr.y - side / 2.0f, side, side);
 
     if (!anim) {
         anim = [[UIImageView alloc] initWithFrame:r];
@@ -1679,7 +1714,7 @@ static void DIRemoteAttach(UIView *host) {
         }
     }
     [clip start];
-    DIRemoteReport(host, r, clip.frames.count);
+    DIRemoteReport(host, content, r, clip.frames.count);
 }
 
 static void DIRemoteTick(void) {
@@ -1688,6 +1723,8 @@ static void DIRemoteTick(void) {
         UIView *host = c.animView.superview;
         if (host) DIRemoteAttach(host);
     }
+    // 状态 item 被设备上的周期性复制冲掉后，1 秒内用最近一次状态补回。
+    DIRemoteEnsureStatusItem();
 }
 
 static void DIRemoteSetup(void) {
@@ -1787,13 +1824,9 @@ static void DIRemoteSetup(void) {
         if (type.integerValue == AVAudioSessionInterruptionTypeEnded) DIKeepAliveTick();
     }];
 
-    // 剪贴板自愈：设备上有进程会周期性清空 generalPasteboard（实测 Telegram 文本），
-    // 每 5 秒把配置 string 与帧包用 addItems: 补回去，不覆盖用户复制的内容。
-    NSTimer *heal = [NSTimer timerWithTimeInterval:5.0 repeats:YES block:^(NSTimer *t) {
-        DIEnsureGeneralConfig();
-        DIEnsureGeneralFrameBlob();
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:heal forMode:NSRunLoopCommonModes];
+    // 0.0.24：删掉每 5 秒的剪贴板自愈 timer。设备上有进程周期性整体覆写
+    // generalPasteboard，补发 2.49MB 帧包很快又被冲掉，纯属空转；共享文件 +
+    // Darwin 心跳已是主通道，SbxToken 也签发成功，只在启动时同步一次即可。
 
     // 给 MediaRemoteUI 进程准备帧素材通道（共享文件为主，剪贴板兜底）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
