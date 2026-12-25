@@ -12,8 +12,15 @@
 #import "FBMediaPreviewController.h"
 #import "FBPrefs.h"
 #import <AVFoundation/AVFoundation.h>
+#import <PhotosUI/PhotosUI.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+
+@interface FBMediaPreviewController () <PHPickerViewControllerDelegate>
+- (void)openPhotoPicker;
+- (void)applyMediaPath:(NSString *)path name:(NSString *)name isVideo:(BOOL)isVideo;
+- (void)showAlbumMessage:(NSString *)msg title:(NSString *)title;
+@end
 
 #pragma mark - 素材模型
 
@@ -221,8 +228,10 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         icon:@"FBIconFilza.png" action:@selector(jumpToFolder)];
     UIBarButtonItem *refreshItem = [self fb_barItemWithTitle:@"刷新"
         icon:@"FBIconRefresh.png" action:@selector(reloadMedia)];
-    // 数组第一个显示在最右侧：文件夹 | 刷新
-    self.navigationItem.rightBarButtonItems = @[folderItem, refreshItem];
+    UIBarButtonItem *albumItem = [self fb_barItemWithTitle:@"相册"
+        icon:@"FBIconAlbum.png" action:@selector(openPhotoPicker)];
+    // 数组第一个显示在最右侧：相册 | 刷新 | 文件夹
+    self.navigationItem.rightBarButtonItems = @[albumItem, refreshItem, folderItem];
 
     _infoLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _infoLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -445,14 +454,18 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 }
 
 - (void)applyItem:(FBMediaItem *)item {
+    [self applyMediaPath:item.path name:item.name isVideo:item.isVideo];
+}
+
+- (void)applyMediaPath:(NSString *)path name:(NSString *)name isVideo:(BOOL)isVideo {
     NSMutableDictionary *cfg = FBPrefsMutableConfig();
     NSString *token = [[NSUUID UUID] UUIDString];
 
     // 每次只保留当前选中素材；另一类字段显式清空，避免旧缓存被回退使用。
-    if (item.isVideo) {
+    if (isVideo) {
         cfg[@"Mode"] = @"video";
-        cfg[@"VideoPath"] = item.path;
-        cfg[@"VideoName"] = item.name;
+        cfg[@"VideoPath"] = path;
+        cfg[@"VideoName"] = name;
         cfg[@"VideoToken"] = token;
         cfg[@"VideoB64"] = @"";
         cfg[@"ImagePath"] = @"";
@@ -461,8 +474,8 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         cfg[@"ImageB64"] = @"";
     } else {
         cfg[@"Mode"] = @"image";
-        cfg[@"ImagePath"] = item.path;
-        cfg[@"ImageName"] = item.name;
+        cfg[@"ImagePath"] = path;
+        cfg[@"ImageName"] = name;
         cfg[@"ImageToken"] = token;
         cfg[@"ImageB64"] = @"";
         cfg[@"VideoPath"] = @"";
@@ -472,10 +485,7 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     }
 
     if (!FBPrefsWriteConfig(cfg)) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"设置失败"
-            message:@"无法写入配置，请重试。" preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
+        [self showAlbumMessage:@"无法写入配置，请重试。" title:@"设置失败"];
         return;
     }
 
@@ -484,6 +494,65 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     [haptic impactOccurred];
     [self updateHeaderText];
     [self.collectionView reloadData];
+}
+
+#pragma mark - 从相册选择（原样复制文件，不压缩、不限制视频大小）
+
+- (void)showAlbumMessage:(NSString *)msg title:(NSString *)title {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+        message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)openPhotoPicker {
+    PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
+    config.filter = [PHPickerFilter anyOfFilters:@[PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter]];
+    config.selectionLimit = 1;
+    PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+    picker.delegate = self;
+    picker.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    PHPickerResult *result = results.firstObject;
+    if (!result) return;
+
+    NSItemProvider *provider = result.itemProvider;
+    BOOL movie = [provider hasItemConformingToTypeIdentifier:@"public.movie"];
+    BOOL av = !movie && [provider hasItemConformingToTypeIdentifier:@"public.audiovisual-content"];
+    BOOL isVideo = movie || av;
+    NSString *type = movie ? @"public.movie" : (av ? @"public.audiovisual-content" : @"public.image");
+
+    [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL * _Nullable url, NSError * _Nullable error) {
+        if (error || !url) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showAlbumMessage:error.localizedDescription ?: @"读取所选素材失败，请重试。" title:@"导入失败"];
+            });
+            return;
+        }
+        // 直接复制系统提供的原始文件到素材目录，不经 base64 / 剪贴板，大视频也不受限。
+        NSString *ext = url.pathExtension.length > 0 ? url.pathExtension : (isVideo ? @"mov" : @"jpg");
+        NSString *fileName = [NSString stringWithFormat:@"album-%@.%@", [[NSUUID UUID] UUIDString], ext];
+        NSString *dst = [self.mediaDir stringByAppendingPathComponent:fileName];
+        NSError *copyErr = nil;
+        BOOL ok = [[NSFileManager defaultManager] copyItemAtURL:url
+                                                          toURL:[NSURL fileURLWithPath:dst]
+                                                          error:&copyErr];
+        if (!ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showAlbumMessage:copyErr.localizedDescription ?: @"写入素材文件夹失败。" title:@"导入失败"];
+            });
+            return;
+        }
+        NSString *displayName = url.lastPathComponent ?: fileName;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyMediaPath:dst name:displayName isVideo:isVideo];
+            [self reloadMedia];
+        });
+    }];
 }
 
 #pragma mark - UICollectionView
