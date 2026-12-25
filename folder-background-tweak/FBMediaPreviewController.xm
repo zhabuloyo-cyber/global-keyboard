@@ -230,8 +230,8 @@ static UIImage * FBVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         icon:@"FBIconRefresh.png" action:@selector(reloadMedia)];
     UIBarButtonItem *albumItem = [self fb_barItemWithTitle:@"相册"
         icon:@"FBIconAlbum.png" action:@selector(openPhotoPicker)];
-    // 数组第一个显示在最右侧：相册 | 刷新 | 文件夹
-    self.navigationItem.rightBarButtonItems = @[albumItem, refreshItem, folderItem];
+    // 数组第一个显示在最右侧，因此从左到右为：相册 | 文件夹 | 刷新
+    self.navigationItem.rightBarButtonItems = @[refreshItem, folderItem, albumItem];
 
     _infoLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _infoLabel.translatesAutoresizingMaskIntoConstraints = NO;
