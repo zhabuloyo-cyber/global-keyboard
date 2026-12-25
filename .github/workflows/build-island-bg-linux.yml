@@ -1,0 +1,76 @@
+name: Build IslandBackground (Linux rootless)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip unzip xz-utils ca-certificates
+
+      - name: Setup Theos with Linux iOS toolchain
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/toolchain"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/download/main-ca1f250/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
+          echo "Toolchain root:"; ls "$THEOS/toolchain"
+          ls "$THEOS/toolchain/linux/iphone/bin" | head -40
+          # libc++ in this toolchain expects a generated __config_site header.
+          cat > "$THEOS/toolchain/linux/iphone/include/c++/v1/__config_site" <<'EOF'
+          #ifndef _LIBCPP_HARDENING_MODE_DEFAULT
+          #define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+          #endif
+          EOF
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk iPhoneOS14.5.sdk
+          mkdir -p "$THEOS/sdks"
+          cp -R /tmp/sdks/iPhoneOS16.5.sdk /tmp/sdks/iPhoneOS14.5.sdk "$THEOS/sdks/"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+      - name: Add Preferences.framework to latest SDK
+        run: |
+          set -e
+          SDKS="$THEOS/sdks"
+          LATEST="$SDKS/iPhoneOS16.5.sdk"
+          SRC="$SDKS/iPhoneOS14.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+          test -f "$SRC/Preferences.tbd"
+          rm -rf "$LATEST/System/Library/Frameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/Frameworks/Preferences.framework"
+          rm -rf "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          test -f "$LATEST/System/Library/Frameworks/Preferences.framework/Preferences.tbd"
+
+      - name: Build rootless deb
+        run: |
+          set -e
+          export THEOS_SDK="$THEOS/sdks/iPhoneOS16.5.sdk"
+          echo "THEOS_SDK=$THEOS_SDK"
+          cd island-background-tweak
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless V=1 2>&1 | tee /tmp/build.log
+          ls -l packages/
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: IslandBackground-linux-log
+          path: /tmp/build.log
+          if-no-files-found: ignore
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IslandBackground-rootless
+          path: island-background-tweak/packages/*.deb
+          if-no-files-found: error

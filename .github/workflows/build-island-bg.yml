@@ -1,0 +1,64 @@
+name: Build IslandBackground (rootless)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-15'
+        type: string
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Theos
+        uses: waruhachi/theos-action@v2.6.6
+        with:
+          theos-src: 'theos/theos'
+          theos-branch: 'master'
+          sdks-src: 'theos/sdks'
+          sdks-branch: 'master'
+          remotelog: false
+          libgcuniversal: false
+          altlist: false
+          comet: false
+          orion: false
+          shook: false
+          libsandy: false
+
+      - name: Add Preferences.framework to latest SDK
+        run: |
+          # latest SDK (16.5) 的 Preferences.framework 残缺，强制从 14.5 SDK 覆盖
+          SDKS="$GITHUB_WORKSPACE/theos/sdks"
+          LATEST=$(ls -d "$SDKS"/iPhoneOS*.sdk | sort -V | tail -1)
+          echo "Latest SDK: $LATEST"
+          SRC="$SDKS/iPhoneOS14.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+          echo "SRC exists: $(test -f "$SRC/Preferences.tbd" && echo yes || echo no)"
+          rm -rf "$LATEST/System/Library/Frameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/Frameworks/Preferences.framework"
+          rm -rf "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          cp -R "$SRC" "$LATEST/System/Library/PrivateFrameworks/Preferences.framework"
+          echo "FW tbd: $(test -f "$LATEST/System/Library/Frameworks/Preferences.framework/Preferences.tbd" && echo yes || echo no)"
+
+      - name: Build rootless deb
+        run: |
+          SDKS="$GITHUB_WORKSPACE/theos/sdks"
+          LATEST=$(ls -d "$SDKS"/iPhoneOS*.sdk | sort -V | tail -1)
+          export THEOS_SDK="$LATEST"
+          echo "THEOS_SDK=$THEOS_SDK"
+          cd island-background-tweak
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -l packages/
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IslandBackground-rootless
+          path: island-background-tweak/packages/*.deb
+          if-no-files-found: error
