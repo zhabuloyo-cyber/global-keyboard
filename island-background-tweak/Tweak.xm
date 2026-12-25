@@ -17,6 +17,7 @@
 
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <notify.h>
@@ -51,6 +52,7 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) NSString *videoToken;
 @property (nonatomic, strong) NSString *loadedVideoToken;
+@property (nonatomic) BOOL loadedSoundEnabled;
 @property (nonatomic, strong) AVQueuePlayer *player;
 @property (nonatomic, strong) AVPlayerLooper *looper;
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
@@ -60,6 +62,7 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 - (BOOL)hasVideoBackground;
 - (BOOL)hasAnyBackground;
 - (void)stopVideo;
+- (AVPlayerItem *)di_itemForVideoAtPath:(NSString *)path withAudio:(BOOL)withAudio;
 - (void)applyToView:(UIView *)host;
 @end
 
@@ -244,6 +247,32 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.playerLayer = nil;
     self.loadedVideoPath = nil;
     self.loadedVideoToken = nil;
+    self.loadedSoundEnabled = NO;
+}
+
+// 静音时生成「无音轨」playerItem。
+// AVPlayer 只要 item 里带音轨，就会隐式激活宿主进程(SpringBoard)的 AVAudioSession
+// 并向系统申请音频焦点；q.muted = YES 只是把输出音量置零，并不会释放这个会话，
+// 于是其它 App 会收到 AVAudioSessionInterruptionNotification 被打断。
+// 只拷贝视频轨到 AVMutableComposition，从源头让播放器完全不碰音频会话。
+- (AVPlayerItem *)di_itemForVideoAtPath:(NSString *)path withAudio:(BOOL)withAudio {
+    NSURL *url = [NSURL fileURLWithPath:path];
+    if (withAudio) return [AVPlayerItem playerItemWithURL:url];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+    NSArray *vts = [asset tracksWithMediaType:AVMediaTypeVideo];
+    NSArray *ats = [asset tracksWithMediaType:AVMediaTypeAudio];
+    if (vts.count == 0 || ats.count == 0) return [AVPlayerItem playerItemWithURL:url];
+    AVAssetTrack *src = vts.firstObject;
+    AVMutableComposition *comp = [AVMutableComposition composition];
+    AVMutableCompositionTrack *vt = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
+                                                      preferredTrackID:kCMPersistentTrackID_Invalid];
+    NSError *err = nil;
+    [vt insertTimeRange:CMTimeRangeMake(kCMTimeZero, asset.duration)
+                ofTrack:src atTime:kCMTimeZero error:&err];
+    if (err) return [AVPlayerItem playerItemWithURL:url];
+    vt.preferredTransform = src.preferredTransform;
+    comp.naturalSize = src.naturalSize;
+    return [AVPlayerItem playerItemWithAsset:comp];
 }
 
 - (void)applyToView:(UIView *)host {
@@ -269,10 +298,19 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
 
     if (wantVideo && videoOK) {
         if (!self.playerLayer || ![vp isEqualToString:self.loadedVideoPath] ||
-            ![self.videoToken isEqualToString:self.loadedVideoToken]) {
+            ![self.videoToken isEqualToString:self.loadedVideoToken] ||
+            self.loadedSoundEnabled != self.soundEnabled) {
             [self.playerLayer removeFromSuperlayer];
             [self.player pause];
-            AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:vp]];
+            // 只有明确开启声音时才让 SpringBoard 的音频会话与其它 App 混音，避免打断别人。
+            if (self.soundEnabled) {
+                AVAudioSession *sess = [AVAudioSession sharedInstance];
+                [sess setCategory:AVAudioSessionCategoryPlayback
+                             mode:AVAudioSessionModeDefault
+                          options:AVAudioSessionCategoryOptionMixWithOthers
+                            error:nil];
+            }
+            AVPlayerItem *item = [self di_itemForVideoAtPath:vp withAudio:self.soundEnabled];
             AVQueuePlayer *q = [AVQueuePlayer queuePlayerWithItems:@[item]];
             q.muted = !self.soundEnabled;   // 声音开关控制视频背景是否发声
             AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:q templateItem:item];
@@ -283,7 +321,8 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
             self.playerLayer = pl;
             self.loadedVideoPath = vp;
             self.loadedVideoToken = self.videoToken;
-            DILog(@"video layer created: %@ token=%@", vp, self.videoToken);
+            self.loadedSoundEnabled = self.soundEnabled;
+            DILog(@"video layer created: %@ token=%@ audio=%d", vp, self.videoToken, self.soundEnabled);
         }
         if (self.playerLayer.superlayer != host.layer) {
             [host.layer insertSublayer:self.playerLayer atIndex:0];

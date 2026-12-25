@@ -3,7 +3,7 @@
 THEOS_PACKAGE_SCHEME = rootless
 
 TARGET := iphone:clang:latest:14.0
-TARGET_VERSION := 0.0.1
+TARGET_VERSION := 0.0.2
 
 # SpringBoard 是 arm64e 进程；设置 App 也以 arm64e 加载 bundle，
 # 编译 fat binary 同时带两种架构，避免 dlopen 报 incompatible architecture。
@@ -15,7 +15,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = IslandBackground
 IslandBackground_FILES = Tweak.xm
 IslandBackground_CFLAGS = -fobjc-arc
-IslandBackground_FRAMEWORKS = UIKit AVFoundation QuartzCore
+IslandBackground_FRAMEWORKS = UIKit AVFoundation QuartzCore CoreMedia
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
