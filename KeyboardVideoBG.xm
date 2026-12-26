@@ -37,7 +37,7 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @interface UIKBSplitImageView : UIView
 @end
 
-// ===== v0.0.11 视频铺满整个键盘 + 按键态无白块 =====
+// ===== v0.0.12 视频恢复可见 + 覆盖预测栏/底部 + 按键态无白块 =====
 // 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
 // 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
 // 用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色/浅色像素」逐层定位：
@@ -51,12 +51,16 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 //     L2 —— 字母 glyph（保留）
 // 组合 j1 + 各键 L0 + L1：白色像素 -> 0，图标与字母完整浮在视频背景上。
 // 只改 layer.opacity，不动 hidden、不调用任何系统 hideKeyCaps:/hideKeyCap:。
-// 系统会在切 keyplane / 按键时重建层/复位 opacity；更麻烦的是键盘弹出后 UI 静止时
-// 没有任何回调可挂（0.0.9 实测：手动 layoutIfNeeded 一触发 split1 立刻归 0，
-// 但静止状态下三次采样永远是 1）。0.0.10 用 0.25s 定时器，实测按下字母后
-// 空格/发送键仍会闪出白底（系统复位后要等最多 250ms 才补压）。
-// 0.0.11：定时器提到 20Hz(0.05s)，并在 setState:forKey: / drawContentsOfRenderers: /
-// displayLayer: 三个按键重绘入口即时补压，全部只做浮点比较、零 I/O。
+// v0.0.11 把视频层改挂 UIInputSetHostView.layer（UIRemoteKeyboardWindow 下的
+// input-set host），实机后果是「视频背景完全看不到」：AVPlayer 正常播放
+// (rate=1, status=readyToPlay)、AVPlayerLayer.readyForDisplay=1、层也确实在
+// host.layer[0] 且 opacity=1/未隐藏，但视频帧不参与该容器的合成（普通 CALayer
+// 测试色层在同一位置是可见的，只有 AVPlayerLayer 不出画）。0.0.10 挂在
+// UIKBKeyplaneView.layer 时用户确认视频可见 —— 回到这个唯一已验证可用的挂载点。
+// 铺满预测栏/底部改为「坐标换算扩大 frame」：把 host.bounds 换算到 plane 坐标系
+// 得到 (0,-45,430,391)，视频层仍在 plane.layer[0]（z=-1000），但覆盖整个键盘容器。
+// 白底防御沿用 0.0.11：20Hz 定时器 + setState:forKey: / drawContentsOfRenderers: /
+// displayLayer: 即时补压，全部只做浮点比较、零 I/O。
 static inline Class GKSplitCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIKBSplitImageView"); return c;
 }
@@ -72,7 +76,7 @@ static inline Class GKHostCls(void) {
 // 键盘完整容器：UIInputSetHostView (430x391) = 预测栏(45) + 键区(243) + 底部(103)。
 // 实机逐层验证：把测试色层插到它的 layer atIndex:0 后，预测栏 100%、键区 86%、
 // 底部 99.5% 被覆盖，无需压掉任何系统背景层（预测栏 backdrop 本身是半透明的）。
-// 视频层挂这里即可铺满整个键盘，而不是只铺 UIKBKeyplaneView 的 430x243。
+// 现在只用它做坐标换算（见 GKVideoRectForPlane），视频层不再挂在它的 layer 上。
 static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
     UIView *v = plane;
     for (int i = 0; i < 12 && v; i++) {
@@ -80,6 +84,17 @@ static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
         v = v.superview;
     }
     return plane;   // 兜底：找不到就退回键区，保证功能不丢
+}
+// 视频层仍挂在 plane.layer，但 frame 用「整个键盘容器在 plane 坐标系里的矩形」：
+// plane 在 host 的 y=45，host 高 391 -> (0,-45,430,391) = 预测栏45 + 键区243 + 底部103。
+// 用 convertRect:fromView: 自适应旋转/预测栏增减，避免硬编码坐标。
+static inline CGRect GKVideoRectForPlane(UIKBKeyplaneView *plane) {
+    UIView *host = GKHostForPlane(plane);
+    if (host && host != plane) {
+        CGRect r = [plane convertRect:host.bounds fromView:host];
+        if (r.size.width > 100 && r.size.height > 100) return r;
+    }
+    return plane.bounds;
 }
 static inline void GKCloakKey(UIView *key) {
     NSArray *ls = key.layer.sublayers;
@@ -112,8 +127,8 @@ static inline BOOL GKIsCapSplit(UIView *v) {
 - (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
 - (void)detach;             // 总开关关闭：移除视频层
 - (void)pause;              // 键盘收起：暂停解码
-- (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到键盘容器
-- (void)syncHostFrame:(UIKBKeyplaneView *)plane;  // 定时器里校正视频层 frame
+- (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到键区面板
+- (void)syncPlaneFrame:(UIKBKeyplaneView *)plane;  // 定时器里校正视频层 frame
 @end
 
 static inline void GKCloakPlane(UIKBKeyplaneView *plane);   // 前向声明
@@ -133,7 +148,7 @@ static inline void GKStartCloakTimer(UIKBKeyplaneView *plane) {
     dispatch_source_set_event_handler(t, ^{
         if (!heldPlane.window) { GKStopCloakTimer(); return; }
         GKCloakPlane(heldPlane);
-        [[GKVideoBG shared] syncHostFrame:heldPlane];   // 纯 layer 校正，零 I/O
+        [[GKVideoBG shared] syncPlaneFrame:heldPlane];   // 纯 layer 校正，零 I/O
     });
     dispatch_resume(t);
 }
@@ -265,37 +280,35 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 // 键盘每次弹出会生成新的 UIKBKeyplaneView，走这里只需几次 CALayer 操作（主线程 <1ms）。
 - (void)attachToPlane:(UIKBKeyplaneView *)plane {
     if (!plane || !self.playerLayer || !self.player) return;
-    UIView *host = GKHostForPlane(plane);
-    CALayer *hl = host.layer;
-    if (self.playerLayer.superlayer != hl) {
+    // 0.0.11 挂在 UIInputSetHostView.layer 导致视频帧不合成 -> 回归已验证的 plane.layer
+    CALayer *pl = plane.layer;
+    if (self.playerLayer.superlayer != pl) {
         [self.playerLayer removeFromSuperlayer];
-        [hl insertSublayer:self.playerLayer atIndex:0];   // 整个键盘容器最底层
+        [pl insertSublayer:self.playerLayer atIndex:0];   // 键区面板最底层
     }
-    self.playerLayer.frame = hl.bounds;                  // 430x391，含预测栏与底部
+    plane.clipsToBounds = NO;                            // 允许视频层溢出到预测栏/底部
+    self.playerLayer.frame = GKVideoRectForPlane(plane); // (0,-45,430,391) 覆盖整个键盘
     self.playerLayer.zPosition = -1000;
     plane.backgroundColor = [UIColor clearColor];
     self.attachedPlane = plane;
     if (self.player.rate == 0) [self.player play];
 }
 
-// 键盘容器尺寸变化（旋转/横竖屏/预测栏增减）时同步；若 layer 被系统移走则重新挂
-- (void)syncHostFrame:(UIKBKeyplaneView *)plane {
+// 尺寸变化（旋转/横竖屏/预测栏增减）时同步；若 layer 被系统移走则重新挂
+- (void)syncPlaneFrame:(UIKBKeyplaneView *)plane {
     if (!plane || !self.playerLayer) return;
-    UIView *host = GKHostForPlane(plane);
-    CALayer *hl = host.layer;
-    if (self.playerLayer.superlayer != hl) { [self attachToPlane:plane]; return; }
-    if (!CGRectEqualToRect(self.playerLayer.frame, hl.bounds))
-        self.playerLayer.frame = hl.bounds;
+    if (self.playerLayer.superlayer != plane.layer) { [self attachToPlane:plane]; return; }
+    CGRect r = GKVideoRectForPlane(plane);
+    if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
 }
 
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane {
     if (!plane) return;
 
-    // 1) 已挂在键盘容器：只校正 frame / 恢复播放，零开销
-    UIView *host = GKHostForPlane(plane);
-    if (self.playerLayer && self.playerLayer.superlayer == host.layer) {
-        if (!CGRectEqualToRect(self.playerLayer.frame, host.bounds))
-            self.playerLayer.frame = host.bounds;
+    // 1) 已挂在当前面板：只校正 frame / 恢复播放，零开销
+    if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
+        CGRect r = GKVideoRectForPlane(plane);
+        if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
         if (self.player && self.player.rate == 0) [self.player play];
         return;
     }
@@ -310,7 +323,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     // 3) 首次：异步创建播放器，完全避开键盘弹出动画的主线程
     if (self.loading || !self.videoReady || !self.videoPath) return;
     if (!GKPrefsReadEnabled()) return;   // 只在首次读一次配置（已带进程内缓存）
-    if (host.bounds.size.width < 100 || host.bounds.size.height < 120) return;
+    if (plane.bounds.size.width < 100 || plane.bounds.size.height < 80) return;
 
     self.loading = YES;
     self.attachedPlane = plane;   // weak，面板销毁自动置 nil
@@ -430,7 +443,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + full-host video + cloak v0.0.11, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background + plane-anchored full video + cloak v0.0.12, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
