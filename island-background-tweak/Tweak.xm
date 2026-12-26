@@ -305,12 +305,33 @@ static void DIEnsureGeneralConfig(void) {
     [pb addItems:@[@{@"public.utf8-plain-text": [kDIPrefix stringByAppendingString:s]}]];
     DILog(@"general pasteboard config restored");
 }
-// 帧包 item 被冲掉时，用共享文件里的缓存直接补回（不重新解码 PNG）。
-static void DIEnsureGeneralFrameBlob(void) {
+// 0.0.29：切组后强制把剪贴板里的旧组帧包换成新 blob。
+// MediaRemoteUI 沙盒读不到 shared/frames.bin，帧全靠这个 item；
+// 只在 item 不存在时补回会让已有旧 item 永远不更新，正是「无法切换逐帧图」根因。
+static void DIPublishGeneralFrameBlob(NSData *blob) {
+    if (!blob) return;
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    for (NSDictionary *item in pb.items) if (item[kDIFrameBlobType]) return;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *old in pb.items) {
+        if (old[kDIFrameBlobType]) continue;      // 丢掉旧组帧包
+        if (old.count) [items addObject:old];     // 保留配置 string / 状态 item
+    }
+    [items addObject:@{kDIFrameBlobType: blob}];
+    pb.items = items;
+    DILog(@"general pasteboard frame blob replaced (%lu bytes)", (unsigned long)blob.length);
+}
+// 帧包 item 被冲掉时用共享文件里的最新缓存补回；长度不同说明是旧组残留，直接替换。
+static void DIEnsureGeneralFrameBlob(void) {
     NSData *blob = DISharedData(@"frames.bin");
     if (!blob) return;
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    for (NSDictionary *item in pb.items) {
+        id v = item[kDIFrameBlobType];
+        if (![v isKindOfClass:[NSData class]]) continue;
+        if ([v length] == [blob length]) return;
+        DIPublishGeneralFrameBlob(blob);
+        return;
+    }
     [pb addItems:@[@{kDIFrameBlobType: blob}]];
     DILog(@"general pasteboard frame blob restored (%lu bytes)", (unsigned long)blob.length);
 }
@@ -1643,7 +1664,7 @@ static void DIPublishFrameBlob(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             DIWriteSharedData(@"frames.bin", blob);
             DIEnsureGeneralConfig();
-            DIEnsureGeneralFrameBlob();
+            DIPublishGeneralFrameBlob(blob);   // 0.0.29：切组必须替换旧 item
             DILog(@"frame blob published (shared file) %lu frames %lu bytes",
                   (unsigned long)n, (unsigned long)blob.length);
         });
@@ -1669,16 +1690,28 @@ static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob) {
     return imgs;
 }
 
-// 0.0.28：frames.bin 变化签名（长度 + 修改时间）。SpringBoard 的 DIPublishFrameBlob
-// 是后台异步解码再写文件，Darwin 通知到达时远端读到的往往还是旧组 blob；
-// 只靠通知刷新预热缓存会永久停在旧组，必须按文件签名主动检测。
+// 0.0.29：MediaRemoteUI 沙盒实测读不到 shared/frames.bin（探针 dirs/framesBin 均为 -1），
+// 帧包实际走 generalPasteboard 的 blob item。统一取数入口，优先共享文件、回退剪贴板。
+static NSData * DIRemoteBlobData(void) {
+    NSData *blob = DISharedData(@"frames.bin");
+    if (blob) return blob;
+    for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
+        id v = item[kDIFrameBlobType];
+        if ([v isKindOfClass:[NSData class]]) return v;
+    }
+    return nil;
+}
+// 帧包变化签名（长度 + 首 32 字节）。SpringBoard 的 DIPublishFrameBlob 是后台异步
+// 解码再写 item，Darwin 通知到达时远端读到的往往还是旧组 blob；0.0.28 用文件属性
+// 作签名在远端恒为 nil，改成基于实际取到的 blob 才能检测切组。
 static NSString * DIFrameBlobSignature(void) {
-    NSDictionary *a = [[NSFileManager defaultManager]
-        attributesOfItemAtPath:DISharedPath(@"frames.bin") error:nil];
-    if (!a) return nil;
-    return [NSString stringWithFormat:@"%lld_%.3f",
-            [a[NSFileSize] longLongValue],
-            [a[NSFileModificationDate] timeIntervalSinceReferenceDate]];
+    NSData *blob = DIRemoteBlobData();
+    if (!blob) return nil;
+    const uint8_t *p = (const uint8_t *)blob.bytes;
+    NSUInteger n = MIN((NSUInteger)32, blob.length);
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%lu:", (unsigned long)blob.length];
+    for (NSUInteger i = 0; i < n; i++) [s appendFormat:@"%02x", p[i]];
+    return s;
 }
 // 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用。
 static NSArray<UIImage *> *sDIRemotePreloaded = nil;
@@ -1686,7 +1719,7 @@ static NSUInteger sDIRemotePreloadedLen = 0;
 static NSString *sDIRemoteBlobSig = nil;
 static void DIRemoteTick(void);
 static void DIRemotePreloadFrames(void) {
-    NSData *blob = DISharedData(@"frames.bin");
+    NSData *blob = DIRemoteBlobData();
     if (!blob) return;
     NSString *sig = DIFrameBlobSignature();
     NSUInteger len = blob.length;
@@ -1709,13 +1742,7 @@ static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
     // 命中缓存前必须校验当前 blob 签名，否则切组后永远返回旧组帧。
     if (sDIRemotePreloaded.count && sig && [sig isEqualToString:sDIRemoteBlobSig])
         return sDIRemotePreloaded;
-    NSData *blob = DISharedData(@"frames.bin");
-    if (!blob) {
-        for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
-            id v = item[kDIFrameBlobType];
-            if ([v isKindOfClass:[NSData class]]) { blob = v; break; }
-        }
-    }
+    NSData *blob = DIRemoteBlobData();
     NSArray *imgs = DIRemoteDecodeBlob(blob);
     if (imgs.count) {
         sDIRemotePreloaded = imgs;
