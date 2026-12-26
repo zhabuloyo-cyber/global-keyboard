@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>逐帧图素材</string>
 			<key>footerText</key>
-			<string>用逐帧 PNG 序列代替紧凑岛的专辑封面，也可同时替换右侧的音频波形。每个子文件夹是一组，按文件名顺序循环播放。</string>
+			<string>用逐帧 PNG 序列代替紧凑岛的专辑封面，也可同时替换右侧的音频波形。左右可各自选择一组，每个子文件夹是一组，按文件名顺序循环播放。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -26,7 +26,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>开启后，紧凑岛右侧原本跳动的音频波形也显示同一组逐帧图，左右画面同步；关闭则只替换左侧专辑封面。</string>
+			<string>开启后，紧凑岛右侧原本跳动的音频波形也显示逐帧图；可在「选择右侧逐帧组」里单独选一组，默认跟随左侧。关闭则只替换左侧封面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -46,11 +46,21 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>选择逐帧组</string>
+			<string>选择左侧（封面）逐帧组</string>
 			<key>action</key>
 			<string>selectCompactFrameGroup:</string>
 			<key>icon</key>
-			<string>DIIconPreview.png</string>
+			<string>DIIconAlbum.png</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>选择右侧（音频）逐帧组</string>
+			<key>action</key>
+			<string>selectRightFrameGroup:</string>
+			<key>icon</key>
+			<string>DIIconSound.png</string>
 		</dict>
 		<dict>
 			<key>cell</key>

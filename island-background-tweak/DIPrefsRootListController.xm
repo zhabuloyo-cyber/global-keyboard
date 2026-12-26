@@ -259,19 +259,24 @@ static const char kDIInjectedIconKey = 'F';
 @property (nonatomic) NSInteger island;          // 0 紧凑岛 / 1 展开岛
 @property (nonatomic, copy) NSString *islandName;
 @property (nonatomic, copy) NSString *rootDir;
+@property (nonatomic, copy) NSString *configKey;  // FrameGroupCompact / FrameGroupRight
+@property (nonatomic) BOOL allowFollow;           // 右侧组可「跟随左侧」
 @property (nonatomic, strong) NSArray<NSString *> *groups;
-@property (nonatomic, copy) NSString *selected;
-- (instancetype)initWithIsland:(NSInteger)island;
+@property (nonatomic, copy) NSString *selected;   // nil = 跟随左侧 / 未选
+- (instancetype)initWithIsland:(NSInteger)island configKey:(NSString *)key;
 @end
 
 @implementation DIFrameGroupController
-- (instancetype)initWithIsland:(NSInteger)island {
+- (instancetype)initWithIsland:(NSInteger)island configKey:(NSString *)key {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
         _island = island;
         _islandName = (island == 1) ? @"展开岛" : @"紧凑岛";
+        _configKey = key.length ? key : @"FrameGroupCompact";
+        _allowFollow = [_configKey isEqualToString:@"FrameGroupRight"];
         _rootDir = [NSString stringWithFormat:@"%@/frames/%@", kDIMediaDir, _islandName];
-        self.title = [NSString stringWithFormat:@"%@ · 逐帧组", _islandName];
+        self.title = _allowFollow ? @"右侧音频 · 逐帧组" :
+            [NSString stringWithFormat:@"%@ · 逐帧组", _islandName];
         self.navigationItem.rightBarButtonItem =
             [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                           target:self action:@selector(done:)];
@@ -294,18 +299,21 @@ static const char kDIInjectedIconKey = 'F';
     }
     [groups sortUsingSelector:@selector(localizedStandardCompare:)];
     self.groups = groups;
-    id v = DIPrefsReadConfig()[@"FrameGroupCompact"];
+    id v = DIPrefsReadConfig()[self.configKey];
     NSString *sel = [v isKindOfClass:[NSString class]] ? v : nil;
-    self.selected = (sel.length && [groups containsObject:sel]) ? sel : groups.firstObject;
+    // 左侧页缺省用第一组；右侧页缺省（空串）表示跟随左侧。
+    self.selected = (sel.length && [groups containsObject:sel]) ? sel
+                    : (self.allowFollow ? nil : groups.firstObject);
     [self.tableView reloadData];
 }
 - (void)done:(id)sender { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec {
-    return (NSInteger)self.groups.count;
+    return (NSInteger)self.groups.count + (self.allowFollow ? 1 : 0);
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec {
-    return @"每个子文件夹是一组逐帧图，选中后立刻生效";
+    return self.allowFollow ? @"右侧音频可单独选一组；选「跟随左侧」则左右同组"
+                            : @"每个子文件夹是一组逐帧图，选中后立刻生效";
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
     return [NSString stringWithFormat:@"目录：%@\n把 PNG/JPG 按文件名顺序放进子文件夹即可新增一组。", self.rootDir];
@@ -313,7 +321,17 @@ static const char kDIInjectedIconKey = 'F';
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"g"];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"g"];
-    NSString *n = self.groups[(NSUInteger)ip.row];
+    NSInteger row = ip.row;
+    if (self.allowFollow) {
+        if (row == 0) {
+            c.textLabel.text = @"跟随左侧（与封面同组）";
+            c.detailTextLabel.text = @"左右显示同一组逐帧图";
+            c.accessoryType = self.selected.length ? UITableViewCellAccessoryNone : UITableViewCellAccessoryCheckmark;
+            return c;
+        }
+        row -= 1;
+    }
+    NSString *n = self.groups[(NSUInteger)row];
     c.textLabel.text = n;
     NSString *p = [self.rootDir stringByAppendingPathComponent:n];
     NSArray *fs = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:nil] ?: @[];
@@ -323,9 +341,20 @@ static const char kDIInjectedIconKey = 'F';
 }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    NSString *n = self.groups[(NSUInteger)ip.row];
+    NSInteger row = ip.row;
+    if (self.allowFollow && row == 0) {
+        NSMutableDictionary *cfg = DIPrefsMutableConfig();
+        cfg[self.configKey] = @"";   // 空串 = 跟随左侧
+        if (DIPrefsWriteConfig(cfg)) DIPrefsNotify();
+        self.selected = nil;
+        [tv reloadData];
+        return;
+    }
+    if (self.allowFollow) row -= 1;
+    if (row < 0 || row >= (NSInteger)self.groups.count) return;
+    NSString *n = self.groups[(NSUInteger)row];
     NSMutableDictionary *cfg = DIPrefsMutableConfig();
-    cfg[@"FrameGroupCompact"] = n;
+    cfg[self.configKey] = n;
     if (DIPrefsWriteConfig(cfg)) DIPrefsNotify();
     self.selected = n;
     [tv reloadData];
@@ -492,6 +521,7 @@ static UIImage * DIRowIcon(NSString *name) {
         [key isEqualToString:@"HideCurtain"] ||
         [key isEqualToString:@"FrameEnabledCompact"] ||
         [key isEqualToString:@"FrameRightEnabled"] ||
+        [key isEqualToString:@"FrameGroupCompact"] || [key isEqualToString:@"FrameGroupRight"] ||
         [key isEqualToString:@"FrameFPSCompact"] ||
         [key isEqualToString:@"FrameSpeedCompact"] ||
         [key isEqualToString:@"FrameCompactScale"] || [key isEqualToString:@"FrameCompactOffsetX"] ||
@@ -505,10 +535,11 @@ static UIImage * DIRowIcon(NSString *name) {
 
 #pragma mark - 逐帧图目录 / 选组
 
-- (void)selectCompactFrameGroup:(id)sender { [self selectFrameGroupForIsland:0]; }
+- (void)selectCompactFrameGroup:(id)sender { [self selectFrameGroupForIsland:0 configKey:@"FrameGroupCompact"]; }
+- (void)selectRightFrameGroup:(id)sender { [self selectFrameGroupForIsland:0 configKey:@"FrameGroupRight"]; }
 
-- (void)selectFrameGroupForIsland:(NSInteger)island {
-    DIFrameGroupController *vc = [[DIFrameGroupController alloc] initWithIsland:island];
+- (void)selectFrameGroupForIsland:(NSInteger)island configKey:(NSString *)key {
+    DIFrameGroupController *vc = [[DIFrameGroupController alloc] initWithIsland:island configKey:key];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:nav animated:YES completion:nil];

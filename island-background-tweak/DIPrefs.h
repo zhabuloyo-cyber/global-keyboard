@@ -15,8 +15,10 @@
 //  配置字段： Enabled / DimAlpha / HideCurtain
 //            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
 //            / FrameEnabledCompact / FrameRightEnabled / FrameFPSCompact / FrameSpeedCompact
-//            / FrameGroupCompact / FrameCompact{Scale,OffsetX,OffsetY}
-//  逐帧图只作用于紧凑岛；专属字段缺失时 SpringBoard 回退到旧全局字段。
+//            / FrameGroupCompact (左侧封面组) / FrameGroupRight (右侧音频组，空=跟随左侧)
+//            / FrameCompact{Scale,OffsetX,OffsetY}
+//  逐帧图只作用于紧凑岛；左侧与右侧各挂一个播放器，可分别选组；
+//  专属字段缺失时 SpringBoard 回退到旧全局字段。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。
 //  素材数据通过配置直接传递（不依赖跨进程文件路径），同时留存到 kDIMediaDir。
