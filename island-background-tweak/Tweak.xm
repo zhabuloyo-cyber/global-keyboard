@@ -1524,17 +1524,25 @@ static void DIRemoteReportLoaded(void) {
 }
 // 0.0.24 诊断增强：把 content/host 的真实几何与 transform 一起带出来，
 // 便于判断「逐帧铺满整岛」是 frame 变大还是父视图 transform 连带放大。
+// 0.0.27 延迟诊断：展开首次满足可见 → 首帧图像落屏的毫秒数。
+static NSTimeInterval sDIRemoteFirstVisible = 0;
+static NSTimeInterval sDIRemoteFirstFrameAt = 0;
 static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUInteger frames) {
     static NSString *last = nil;
     CGRect win = content ? [content convertRect:content.bounds toView:nil] : CGRectZero;
+    NSString *lat = (sDIRemoteFirstFrameAt > 0 && sDIRemoteFirstVisible > 0)
+        ? [NSString stringWithFormat:@"|first=%.0fms",
+           (sDIRemoteFirstFrameAt - sDIRemoteFirstVisible) * 1000.0]
+        : @"|first=n/a";
     NSString *s = [NSString stringWithFormat:
-        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@|%lu",
+        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@%@|%lu",
         [host class], [content class],
         NSStringFromCGRect(animRect),
         content ? NSStringFromCGRect(content.frame) : @"nil",
         NSStringFromCGRect(host.bounds),
         NSStringFromCGAffineTransform(host.transform),
         NSStringFromCGRect(win),
+        lat,
         (unsigned long)frames];
     if ([s isEqualToString:last]) return;
     last = [s copy];
@@ -1617,14 +1625,7 @@ static void DIPublishFrameBlob(void) {
     });
 }
 
-static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
-    NSData *blob = DISharedData(@"frames.bin");
-    if (!blob) {
-        for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
-            id v = item[kDIFrameBlobType];
-            if ([v isKindOfClass:[NSData class]]) { blob = v; break; }
-        }
-    }
+static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob) {
     if (!blob) return nil;
     const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
     NSUInteger L = blob.length;
@@ -1640,6 +1641,40 @@ static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
         if (im) [imgs addObject:im];
         p += len;
     }
+    return imgs;
+}
+
+// 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用，
+// 不再让「展开后主线程解码 N 张 PNG」成为显示延迟。blob 长度作廉价签名，
+// 换组 / 换帧由 Darwin 通知触发重新预热。
+static NSArray<UIImage *> *sDIRemotePreloaded = nil;
+static NSUInteger sDIRemotePreloadedLen = 0;
+static void DIRemotePreloadFrames(void) {
+    NSData *blob = DISharedData(@"frames.bin");
+    if (!blob) return;
+    NSUInteger len = blob.length;
+    if (sDIRemotePreloaded && sDIRemotePreloadedLen == len) return;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSArray *imgs = DIRemoteDecodeBlob(blob);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sDIRemotePreloaded = imgs;
+            sDIRemotePreloadedLen = len;
+            DILog(@"remote frames preloaded %lu frames %lu bytes",
+                  (unsigned long)imgs.count, (unsigned long)len);
+        });
+    });
+}
+static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
+    if (sDIRemotePreloaded.count) return sDIRemotePreloaded;
+    NSData *blob = DISharedData(@"frames.bin");
+    if (!blob) {
+        for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
+            id v = item[kDIFrameBlobType];
+            if ([v isKindOfClass:[NSData class]]) { blob = v; break; }
+        }
+    }
+    NSArray *imgs = DIRemoteDecodeBlob(blob);
+    if (imgs.count) { sDIRemotePreloaded = imgs; sDIRemotePreloadedLen = blob.length; }
     return imgs;
 }
 
@@ -1695,6 +1730,13 @@ static void DIRemoteAttach(UIView *host) {
     UIWindow *w = host.window;
     BOOL visible = w && !w.hidden && w.alpha > 0.01 &&
                    w.bounds.size.width >= DIExpandedMinWidth();
+    NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
+    if (!visible) {
+        sDIRemoteFirstVisible = 0;
+        sDIRemoteFirstFrameAt = 0;
+    } else if (sDIRemoteFirstVisible == 0) {
+        sDIRemoteFirstVisible = nowRef;
+    }
     if (!on || !content || !big || !visible || host.hidden || host.alpha < 0.01) {
         if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
         if (anim) { anim.hidden = YES; anim.frame = CGRectZero; }
@@ -1761,7 +1803,7 @@ static void DIRemoteAttach(UIView *host) {
             DILog(@"remote frames from pasteboard: %lu", (unsigned long)imgs.count);
         }
     } else if (clip.frames.count == 0 &&
-               [NSDate timeIntervalSinceReferenceDate] - clip.lastLoadTime > 2.0) {
+               [NSDate timeIntervalSinceReferenceDate] - clip.lastLoadTime > 0.3) {
         clip.lastLoadTime = [NSDate timeIntervalSinceReferenceDate];
         if (readable) [clip loadAsync:MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0))];
         else {
@@ -1772,16 +1814,36 @@ static void DIRemoteAttach(UIView *host) {
         }
     }
     [clip start];
+    if (sDIRemoteFirstFrameAt == 0 && sDIRemoteFirstVisible > 0 &&
+        ((UIImageView *)anim).image)
+        sDIRemoteFirstFrameAt = [NSDate timeIntervalSinceReferenceDate];
     DIRemoteReport(host, content, r, clip.frames.count);
 }
 
+// 0.0.27：主动在 window 树里找展开态 host。
+// 旧 tick 只遍历已建立的 DIFrameClips 弱表 —— 展开动画早期 visible 判据挡掉首次
+// attach 时 anim/clip 根本没创建，弱表为空，tick 没有任何 host 可重新 attach，
+// 只能等下一次 layoutSubviews/setFrame:，这就是「展开后逐帧迟迟不出现」的主因。
+static NSUInteger sDIDiscoverVisits = 0;
+static void DICollectMRUHosts(UIView *v, NSInteger depth, NSMutableArray *out) {
+    if (!v || depth > 12 || out.count >= 4 || ++sDIDiscoverVisits > 400) return;
+    static Class cls = Nil;
+    if (!cls) cls = objc_getClass("MRUActivityNowPlayingView");
+    if (cls && [v isKindOfClass:cls]) { [out addObject:v]; return; }
+    for (UIView *s in v.subviews) DICollectMRUHosts(s, depth + 1, out);
+}
 static void DIRemoteTick(void) {
     DIFrameClipReap();
+    sDIDiscoverVisits = 0;
+    NSMutableArray *hosts = [NSMutableArray array];
+    for (UIWindow *w in [UIApplication sharedApplication].windows)
+        DICollectMRUHosts(w, 0, hosts);
+    for (UIView *h in hosts) DIRemoteAttach(h);
     for (DIFrameClip *c in [DIFrameClips() copy]) {
         UIView *host = c.animView.superview;
-        if (host) DIRemoteAttach(host);
+        if (host && ![hosts containsObject:host]) DIRemoteAttach(host);
     }
-    // 状态 item 被设备上的周期性复制冲掉后，1 秒内用最近一次状态补回。
+    // 状态 item 被设备上的周期性复制冲掉后，立即用最近一次状态补回。
     DIRemoteEnsureStatusItem();
 }
 
@@ -1789,17 +1851,25 @@ static void DIRemoteSetup(void) {
     [DIState shared];
     DIRemoteReportLoaded();   // 证明 dylib 已注入且能写剪贴板，不依赖展开态
     DIConsumeFrameSandboxToken();
+    DIRemotePreloadFrames();  // 0.0.27：先解码帧包，展开时零等待
     int tok = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
         [[DIState shared] reload];
         DIConsumeFrameSandboxToken();
+        sDIRemotePreloaded = nil;      // 换组 / 换帧后强制重新预热
+        DIRemotePreloadFrames();
         DIRemoteTick();
     });
-    NSTimer *t = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) {
+    // 0.0.27：1.0s → 0.2s，展开动画期间能立即发现 host 并叠层；
+    // 心跳仍保持 1s，SpringBoard 据此停用本地放大层。
+    NSTimer *t = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *x) {
         DIRemoteTick();
-        DIRemoteHeartbeat();   // 0.0.23：Darwin 心跳，SpringBoard 据此停用本地放大层
     }];
     [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+    NSTimer *hb = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) {
+        DIRemoteHeartbeat();
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:hb forMode:NSRunLoopCommonModes];
 }
 
 %group DIRemoteUI
@@ -1810,7 +1880,12 @@ static void DIRemoteSetup(void) {
 %hook MRUActivityNowPlayingView
 - (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
 - (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
+// 0.0.27：展开是 transform 动画，frame/bounds 可能都不变，补上层级与显隐变化，
+// 让展开结束瞬间立刻触发一次 attach，不必等 tick。
+- (void)didMoveToSuperview { %orig; DIRemoteAttach((id)self); }
 - (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
+- (void)setBounds:(CGRect)b { %orig; DIRemoteAttach((id)self); }
+- (void)setHidden:(BOOL)h { %orig; DIRemoteAttach((id)self); }
 %end
 
 %end   // DIRemoteUI
