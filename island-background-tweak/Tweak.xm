@@ -1112,6 +1112,16 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         return;
     }
 
+    // 0.0.37：岛内容被移除 / 收起动画里 container.bounds 会归零，container
+    // 又不裁剪子视图，逐帧层会像小方块直接画在灵动岛外。尺寸不可用时先停掉
+    // 播放并隐藏，等系统布局回调把岛撑起来后由 DIAttachFrameAnimation 恢复。
+    if (cur == DIIslandCompact &&
+        (container.bounds.size.width < 8.0f || container.bounds.size.height < 8.0f)) {
+        if (clip) [clip stop];
+        if (anim) anim.hidden = YES;
+        return;
+    }
+
     if (!anim) {
         anim = [[UIImageView alloc] initWithFrame:CGRectZero];
         anim.tag = kDIFrameTag;
@@ -1152,22 +1162,22 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         inside = NO;
     }
     // 紧凑岛逐帧图大小 / 水平 / 垂直微调（面板三滑块）。
-    // 以封面 rect 中心为锚缩放后平移，再夹回 container.bounds，避免调出岛外。
+    // 以封面 rect 中心为锚缩放后平移，再严格夹回 container.bounds。
     if (cur == DIIslandCompact) {
+        CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
         CGFloat k = MIN(2.0f, MAX(0.5f, st.frameCompactScale));
         CGPoint ctr = CGPointMake(r.origin.x + r.size.width / 2.0f,
                                   r.origin.y + r.size.height / 2.0f);
-        CGFloat w = r.size.width * k, h = r.size.height * k;
+        // 缩放后不允许比岛还大，否则必然越界。
+        CGFloat w = MIN(r.size.width * k, cw), h = MIN(r.size.height * k, ch);
         CGRect t = CGRectMake(ctr.x - w / 2.0f + st.frameCompactOffsetX,
                               ctr.y - h / 2.0f + st.frameCompactOffsetY, w, h);
-        CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
-        // 0.0.34：滑块量程 ±80，严格夹回 [0, cw-w] 会把所有向左/向上（负值）
-        // 拖动吃掉，实测 OffsetX=-27.4 被夹成 0，表现就是「无法移动位置」。
-        // 放宽到最多 80pt 越界（岛的圆角会自然裁掉超出部分），仍远小于
-        // 0.0.26 修过的 -138 错位。
-        CGFloat slack = 80.0f;
-        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, -slack), cw - t.size.width + slack);
-        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, -slack), ch - t.size.height + slack);
+        // 0.0.34 曾把夹回放宽到 ±80 以修「无法移动位置」，但岛容器并不裁剪
+        // 子视图：水平 -27.4 + 1.41 倍缩放直接把逐帧层推到 x=-23（岛外）。
+        // 这里改回严格夹回，滑块满量程仍可在岛内自由移动（正值可一直推到
+        // 岛右侧），只是不允许任何一条边越出 container.bounds。
+        t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
+        t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
         r = t;
     }
     anim.frame = r;
