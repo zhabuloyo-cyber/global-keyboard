@@ -36,29 +36,47 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @interface UIKBSplitImageView : UIView
 @end
 
-// ===== v0.0.8 隐藏白色键帽底块（实机逐层截图对比验证）=====
+// ===== v0.0.9 隐藏所有键帽底块（实机逐层截图对比验证）=====
 // 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
 // 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
-// 本版用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色像素」定位真凶：
+// 用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色/浅色像素」逐层定位：
 //   UIKBKeyplaneView.subviews 里有 3 个 UIKBSplitImageView（全屏）：
 //     j0 hidden   —— 未使用
 //     j1 可见     —— 画所有字母键的白色圆角底块（压掉后白色像素 448812 -> 82570）
 //     j2 可见     —— 画字母/符号 glyph（压掉后暗色像素 17622 -> 4586，必须保留）
-//   每个 UIKBKeyView 的第 1 个 _UIKBKeyViewLayer —— 画功能键/空格的白底
-//     （压掉后 448812 -> 366242）
-// 组合 j1 + 各键 L1：白色像素 448812 -> 0，暗色像素 17917 -> 17622（字母完整）。
+//   每个 UIKBKeyView 有 3 个 _UIKBKeyViewLayer：
+//     L0 —— 功能键(shift/删除/123/搜索)的浅灰底块（0.0.8 漏掉，看图发现残留）
+//     L1 —— 空格键白底
+//     L2 —— 字母 glyph（保留）
+// 组合 j1 + 各键 L0 + L1：白色像素 -> 0，图标与字母完整浮在视频背景上。
 // 只改 layer.opacity，不动 hidden、不调用任何系统 hideKeyCaps:/hideKeyCap:。
+// 系统会在切 keyplane 时重建层/复位 opacity，故 split view 自身也加 hook 兜底。
 static inline Class GKSplitCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIKBSplitImageView"); return c;
 }
 static inline Class GKKeyCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIKBKeyView"); return c;
 }
+static inline Class GKPlaneCls(void) {
+    static Class c = nil; if (!c) c = NSClassFromString(@"UIKBKeyplaneView"); return c;
+}
 static inline void GKCloakKey(UIView *key) {
     NSArray *ls = key.layer.sublayers;
-    if (ls.count < 2) return;
-    CALayer *l = ls[1];
-    if (l.opacity > 0.001) l.opacity = 0.0;   // 早退：高频调用只剩一次浮点比较
+    NSUInteger n = ls.count;
+    if (n > 0) { CALayer *a = ls[0]; if (a.opacity > 0.001) a.opacity = 0.0; }  // 功能键浅灰底
+    if (n > 1) { CALayer *b = ls[1]; if (b.opacity > 0.001) b.opacity = 0.0; }  // 空格白底
+    // 早退：稳态下高频调用只剩两次浮点比较
+}
+// 在 split view 自身 hook 里用：判断它是不是「第 1 个可见的 UIKBSplitImageView」
+static inline BOOL GKIsCapSplit(UIView *v) {
+    UIView *sup = v.superview;
+    if (!sup || ![sup isKindOfClass:GKPlaneCls()] || v.hidden) return NO;
+    NSUInteger n = 0;
+    for (UIView *s in sup.subviews) {
+        if (![s isKindOfClass:GKSplitCls()] || s.hidden) continue;
+        if (++n == 1) return (s == v);
+    }
+    return NO;
 }
 // 在 keyplane 上下文里按结构定位，避免误伤绘制字母的 split2
 static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
@@ -321,8 +339,20 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 }
 %end
 
+// 切 keyplane 时系统可能重建 split view 对象，这里在自身生命周期里立刻补压一次
+%hook UIKBSplitImageView
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && GKIsCapSplit(self)) self.layer.opacity = 0.0;
+}
+- (void)layoutSubviews {
+    %orig;
+    if (GKIsCapSplit(self)) self.layer.opacity = 0.0;
+}
+%end
+
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + keycap cloak v0.0.8, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background + keycap cloak v0.0.9, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
