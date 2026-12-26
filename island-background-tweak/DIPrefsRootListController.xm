@@ -404,8 +404,13 @@ static UIImage * DIRowIcon(NSString *name) {
 
 // 图二顶部：图标 + 标题 + 副标题 + 落款，位于卡片之外。
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (section != 0 || [self isKindOfClass:NSClassFromString(@"DISubListController")])
-        return [super tableView:tableView viewForHeaderInSection:section];
+    if (section != 0 || [self isKindOfClass:NSClassFromString(@"DISubListController")]) {
+        // 父类未必实现该 optional 代理方法，直接 super 调用会崩；先探测。
+        Class superCls = class_getSuperclass([DIPrefsRootListController class]);
+        if ([superCls instancesRespondToSelector:@selector(tableView:viewForHeaderInSection:)])
+            return [super tableView:tableView viewForHeaderInSection:section];
+        return nil;
+    }
     CGFloat w = tableView.bounds.size.width;
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0f)];
     v.backgroundColor = [UIColor clearColor];
