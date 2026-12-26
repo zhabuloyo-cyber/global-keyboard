@@ -29,6 +29,13 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 - (void)drawContentsOfRenderers:(id)renderers;   // 系统重绘入口，用作兜底
 @end
 
+// Logos 对 %hook 只生成 @class 前置声明，必须显式声明继承 UIView，
+// 否则 self.window / 传给 UIView* 参数都会编译失败（0.0.8 首次编译失败原因）。
+@interface UIKBKeyView : UIView
+@end
+@interface UIKBSplitImageView : UIView
+@end
+
 // ===== v0.0.8 隐藏白色键帽底块（实机逐层截图对比验证）=====
 // 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
 // 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
