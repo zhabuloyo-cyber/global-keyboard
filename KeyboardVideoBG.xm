@@ -26,27 +26,47 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 
 @interface UIKBKeyplaneView : UIView
 - (void)setState:(int)state forKey:(id)key;
-- (void)drawContentsOfRenderers:(id)renderers;   // v24@0:8@16（渲染兜底）
+- (void)drawContentsOfRenderers:(id)renderers;   // 系统重绘入口，用作兜底
 @end
 
-@interface UIKBKeyView : UIView
-@end
-
-// ===== 隐藏字母键白色键帽底块（v0.0.7，实机逐层 PNG 验证）=====
-// 每个 UIKBKeyView 有 3 个 _UIKBKeyViewLayer，contents 是 LA（灰度 + alpha）模板图，
-// 由系统渲染时用 tint 上色，所以看 RGB 无意义，要看 alpha 形状：
-//   L0  83% 不透明的整块圆角矩形  -> 白色键帽底块（要隐藏的就是它）
-//   L1  98% 透明                   -> 高亮/阴影层（保留）
-//   L2  93% 透明、中间是字形轮廓    -> 字母 glyph（必须保留）
-// v0.0.6 误用系统自带 hideKeyCaps:YES，实测它隐藏的正是 L2 字母层，
-// 造成「白块还在、字母消失」。正确做法：只把 L0 的 opacity 置 0，
-// 不调用 hideKeyCaps:/hideKeyCap:，也不改任何层的 hidden 状态。
-static inline void GKHideKeycapBackground(UIView *key) {
-    if (!key) return;
-    NSArray *subs = key.layer.sublayers;
-    if (subs.count < 1) return;
-    CALayer *cap = subs[0];
-    if (cap.opacity > 0.001) cap.opacity = 0.0;   // 早退：高频调用只剩一次浮点比较
+// ===== v0.0.8 隐藏白色键帽底块（实机逐层截图对比验证）=====
+// 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
+// 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
+// 本版用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色像素」定位真凶：
+//   UIKBKeyplaneView.subviews 里有 3 个 UIKBSplitImageView（全屏）：
+//     j0 hidden   —— 未使用
+//     j1 可见     —— 画所有字母键的白色圆角底块（压掉后白色像素 448812 -> 82570）
+//     j2 可见     —— 画字母/符号 glyph（压掉后暗色像素 17622 -> 4586，必须保留）
+//   每个 UIKBKeyView 的第 1 个 _UIKBKeyViewLayer —— 画功能键/空格的白底
+//     （压掉后 448812 -> 366242）
+// 组合 j1 + 各键 L1：白色像素 448812 -> 0，暗色像素 17917 -> 17622（字母完整）。
+// 只改 layer.opacity，不动 hidden、不调用任何系统 hideKeyCaps:/hideKeyCap:。
+static inline Class GKSplitCls(void) {
+    static Class c = nil; if (!c) c = NSClassFromString(@"UIKBSplitImageView"); return c;
+}
+static inline Class GKKeyCls(void) {
+    static Class c = nil; if (!c) c = NSClassFromString(@"UIKBKeyView"); return c;
+}
+static inline void GKCloakKey(UIView *key) {
+    NSArray *ls = key.layer.sublayers;
+    if (ls.count < 2) return;
+    CALayer *l = ls[1];
+    if (l.opacity > 0.001) l.opacity = 0.0;   // 早退：高频调用只剩一次浮点比较
+}
+// 在 keyplane 上下文里按结构定位，避免误伤绘制字母的 split2
+static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
+    NSUInteger visibleSplit = 0;
+    for (UIView *v in plane.subviews) {
+        if ([v isKindOfClass:GKSplitCls()]) {
+            if (v.hidden) continue;
+            if (++visibleSplit == 1) {          // 第 1 个可见的 = 白色键帽底块图层
+                CALayer *l = v.layer;
+                if (l.opacity > 0.001) l.opacity = 0.0;
+            }
+        } else if ([v isKindOfClass:GKKeyCls()]) {
+            GKCloakKey(v);
+        }
+    }
 }
 
 #pragma mark - 视频背景管理器
@@ -253,20 +273,14 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 
 #pragma mark - Hook 键盘面板（self 即面板，实测唯一可行入口）
 
-// 渲染入口兜底：切换 keyplane / shift / 按键重绘后系统可能重建层或复位 opacity
 %hook UIKBKeyplaneView
-- (void)drawContentsOfRenderers:(id)renderers {
-    %orig;
-    for (UIView *v in self.subviews) {
-        if ([v isKindOfClass:[UIKBKeyView class]]) GKHideKeycapBackground(v);
-    }
-}
 
 // 键盘视图进入 window —— 最早能拿到有效 bounds 的时机
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
         [[GKVideoBG shared] setupOnPlane:self];
+        GKCloakPlane(self);
     } else {
         [[GKVideoBG shared] pause];   // 键盘收起即停止解码
     }
@@ -276,6 +290,13 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 - (void)layoutSubviews {
     %orig;
     [[GKVideoBG shared] setupOnPlane:self];
+    GKCloakPlane(self);
+}
+
+// 系统重绘入口兜底：切 keyplane / shift / 按键重绘后系统可能重建层或复位 opacity
+- (void)drawContentsOfRenderers:(id)renderers {
+    %orig;
+    GKCloakPlane(self);
 }
 // 移除 setState:forKey: 按键兜底 hook：实测按键按下会高频触发（793 次），
 // 每次都走一遍配置读取是输入卡顿的主因，didMoveToWindow + layoutSubviews 已足够覆盖。
@@ -285,16 +306,16 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %hook UIKBKeyView
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) GKHideKeycapBackground(self);
+    if (self.window) GKCloakKey(self);
 }
 - (void)layoutSubviews {
     %orig;
-    GKHideKeycapBackground(self);
+    GKCloakKey(self);
 }
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + keycap L0 hidden, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background + keycap cloak v0.0.8, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
