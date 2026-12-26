@@ -131,8 +131,7 @@ static const char kDIInjectedIconKey = 'F';
     }
     [groups sortUsingSelector:@selector(localizedStandardCompare:)];
     self.groups = groups;
-    NSString *key = (self.island == 1) ? @"FrameGroupExpanded" : @"FrameGroupCompact";
-    id v = DIPrefsReadConfig()[key];
+    id v = DIPrefsReadConfig()[@"FrameGroupCompact"];
     NSString *sel = [v isKindOfClass:[NSString class]] ? v : nil;
     self.selected = (sel.length && [groups containsObject:sel]) ? sel : groups.firstObject;
     [self.tableView reloadData];
@@ -163,7 +162,7 @@ static const char kDIInjectedIconKey = 'F';
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSString *n = self.groups[(NSUInteger)ip.row];
     NSMutableDictionary *cfg = DIPrefsMutableConfig();
-    cfg[(self.island == 1) ? @"FrameGroupExpanded" : @"FrameGroupCompact"] = n;
+    cfg[@"FrameGroupCompact"] = n;
     if (DIPrefsWriteConfig(cfg)) DIPrefsNotify();
     self.selected = n;
     [tv reloadData];
@@ -222,13 +221,11 @@ static UIImage * DIRowIcon(NSString *name) {
     NSString *key = [specifier propertyForKey:@"key"];
     if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
         [key isEqualToString:@"HideCurtain"] ||
-        [key isEqualToString:@"FrameEnabledCompact"] || [key isEqualToString:@"FrameEnabledExpanded"] ||
-        [key isEqualToString:@"FrameFPSCompact"] || [key isEqualToString:@"FrameFPSExpanded"] ||
-        [key isEqualToString:@"FrameSpeedCompact"] || [key isEqualToString:@"FrameSpeedExpanded"] ||
+        [key isEqualToString:@"FrameEnabledCompact"] ||
+        [key isEqualToString:@"FrameFPSCompact"] ||
+        [key isEqualToString:@"FrameSpeedCompact"] ||
         [key isEqualToString:@"FrameCompactScale"] || [key isEqualToString:@"FrameCompactOffsetX"] ||
-        [key isEqualToString:@"FrameCompactOffsetY"] ||
-        [key isEqualToString:@"FrameExpandedScale"] || [key isEqualToString:@"FrameExpandedOffsetX"] ||
-        [key isEqualToString:@"FrameExpandedOffsetY"]) {
+        [key isEqualToString:@"FrameCompactOffsetY"]) {
         NSMutableDictionary *cfg = DIPrefsMutableConfig();
         cfg[key] = value;
         DIPrefsWriteConfig(cfg);
@@ -239,7 +236,6 @@ static UIImage * DIRowIcon(NSString *name) {
 #pragma mark - 逐帧图目录 / 选组
 
 - (void)selectCompactFrameGroup:(id)sender { [self selectFrameGroupForIsland:0]; }
-- (void)selectExpandedFrameGroup:(id)sender { [self selectFrameGroupForIsland:1]; }
 
 - (void)selectFrameGroupForIsland:(NSInteger)island {
     DIFrameGroupController *vc = [[DIFrameGroupController alloc] initWithIsland:island];
@@ -249,7 +245,6 @@ static UIImage * DIRowIcon(NSString *name) {
 }
 
 - (void)openCompactFrameFolder:(id)sender { [self openFrameFolderForIsland:0]; }
-- (void)openExpandedFrameFolder:(id)sender { [self openFrameFolderForIsland:1]; }
 
 - (void)openFrameFolderForIsland:(NSInteger)island {
     NSString *name = (island == 1) ? @"展开岛" : @"紧凑岛";

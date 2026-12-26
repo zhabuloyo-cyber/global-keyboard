@@ -64,26 +64,15 @@ static NSInteger DIBGTagForKind(DIIslandKind kind) {
 static NSInteger const kDIIVTag  = 0x44494232; // 'DIB2' 图片层
 static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 
-// 逐帧专辑图：frames/紧凑岛 与 frames/展开岛 下各有若干「子文件夹」，
-// 每个子文件夹 = 一组 PNG 序列（例如 噜噜9/、DORO/、太空人/）。
-// 插件按文件名顺序循环播放选中那一组，叠加在系统专辑封面位置代替它。
+// 逐帧专辑图（仅紧凑岛）：frames/紧凑岛 下有若干「子文件夹」，
+// 每个子文件夹 = 一组 PNG 序列。插件按文件名顺序循环播放选中那一组，
+// 叠加在系统专辑封面位置代替它。
 static NSString * const kDIFrameRoot = @"/var/mobile/Library/IslandBackground/frames";
 static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
-// MediaRemoteUI 是沙盒进程，读不到 /var/mobile/Library 下的逐帧素材。
-// SpringBoard 侧签发 sandbox extension token 放进配置剪贴板，远端 consume 后即可读目录；
-// 万一 token 通道失效，SpringBoard 还会把缩放后的帧 PNG 打包成剪贴板 item 兜底。
-static NSString * const kDIFrameBlobType = @"com.songpihuadan.islandbg.frames";
-static NSString * const kDIRemoteStateType = @"com.songpihuadan.islandbg.remote";
-static NSString * const kDIRemoteBundle  = @"com.apple.MediaRemoteUI";
-// 0.0.23：generalPasteboard 会被设备上的其它进程周期性清空（实测 Telegram 文本覆盖），
-// 配置/帧包/状态一律改走「共享文件 + Darwin 通知」，generalPasteboard 只作设置面板入口与兜底。
-static NSString * const kDIRemoteAliveNotify = @"com.songpihuadan.islandbg.remote.alive";
+// generalPasteboard 会被设备上其它进程周期性覆写，配置同时落一份共享文件兜底。
 static NSString * const kDISharedDirPath  = @"/var/mobile/Library/IslandBackground/shared";
-static NSTimeInterval sDIRemoteAliveUntil = 0;   // 由远端心跳通知刷新
-static BOOL DIRemoteReportedAlive(void);
-static NSString * DIFrameDirForKind(DIIslandKind kind) {
-    return [kDIFrameRoot stringByAppendingPathComponent:
-            (kind == DIIslandExpanded) ? @"展开岛" : @"紧凑岛"];
+static NSString * DIFrameDir(void) {
+    return [kDIFrameRoot stringByAppendingPathComponent:@"紧凑岛"];
 }
 // 列出岛目录下所有子文件夹（按自然排序），平铺的 PNG 不算组。
 static NSArray<NSString *> * DIFrameGroupNames(NSString *islandDir) {
@@ -101,8 +90,8 @@ static NSArray<NSString *> * DIFrameGroupNames(NSString *islandDir) {
 }
 // 当前生效的帧目录：优先 FrameGroup* 指定的子文件夹；没选/组不存在时用第一组；
 // 一个子文件夹都没有时退回岛目录本身（兼容早期平铺 PNG 的旧结构）。
-static NSString * DIFrameActiveDir(DIIslandKind kind, NSString *want) {
-    NSString *root = DIFrameDirForKind(kind);
+static NSString * DIFrameActiveDir(NSString *want) {
+    NSString *root = DIFrameDir();
     NSArray<NSString *> *groups = DIFrameGroupNames(root);
     NSString *name = (want.length && [groups containsObject:want]) ? want : groups.firstObject;
     return name ? [root stringByAppendingPathComponent:name] : root;
@@ -224,22 +213,11 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) CGFloat dim;
 @property (nonatomic) BOOL hideCurtain;
-@property (nonatomic) BOOL frameEnabledCompact;      // 逐帧图代替专辑封面
-@property (nonatomic) BOOL frameEnabledExpanded;
+@property (nonatomic) BOOL frameEnabledCompact;      // 逐帧图代替专辑封面（仅紧凑岛）
 @property (nonatomic) NSInteger frameFPSCompact;
-@property (nonatomic) NSInteger frameFPSExpanded;
-// 0.0.30：逐帧图速度倍率，实际 fps = 帧率 × 倍率（两个岛各自独立）。
-@property (nonatomic) CGFloat frameSpeedCompact;
-@property (nonatomic) CGFloat frameSpeedExpanded;
+@property (nonatomic) CGFloat frameSpeedCompact;      // 实际 fps = 帧率 × 倍率
 @property (nonatomic, copy) NSString *frameGroupCompact;    // 子文件夹（组）名
-@property (nonatomic, copy) NSString *frameGroupExpanded;
-// 展开岛逐帧图位置微调：0.0.30 起在 MediaRemoteUI 远端 DIRemoteAttach 里
-// 对真实封面 rect 生效（以封面中心为锚缩放 + 平移，再夹回 host.bounds）；
-// SpringBoard 侧的旧 0.0.19 放大层仍然停用，避免叠出错位方块。
-@property (nonatomic) CGFloat frameExpandScale;
-@property (nonatomic) CGFloat frameExpandOffsetX;
-@property (nonatomic) CGFloat frameExpandOffsetY;
-// 0.0.28：紧凑岛逐帧图层的位置微调（面板三个滑块，目视对齐用）。
+// 紧凑岛逐帧图层的位置微调（面板三个滑块，目视对齐用）。
 @property (nonatomic) CGFloat frameCompactScale;
 @property (nonatomic) CGFloat frameCompactOffsetX;
 @property (nonatomic) CGFloat frameCompactOffsetY;
@@ -270,8 +248,8 @@ static NSString * DICachePath(void) {
     return [dir stringByAppendingPathComponent:@"di_islandbg_cfg.json"];
 }
 
-// SpringBoard 与 MediaRemoteUI 都被注入同一个 dylib，路径视图一致；
-// /var/mobile/Library/IslandBackground 是 777，进程内可直接读写。
+// /var/mobile/Library/IslandBackground 是 777，进程内可直接读写；
+// 配置同时落一份共享文件，防止剪贴板被周期覆写后丢失。
 static NSString * DISharedPath(NSString *name) {
     return [kDISharedDirPath stringByAppendingPathComponent:name];
 }
@@ -287,20 +265,12 @@ static BOOL DIWriteSharedData(NSString *name, NSData *d) {
     DIEnsureSharedDir();
     return [d writeToFile:DISharedPath(name) atomically:YES];
 }
-static NSString * DISharedString(NSString *name) {
-    NSData *d = DISharedData(name);
-    return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
-}
-static BOOL DIWriteSharedString(NSString *name, NSString *s) {
-    return DIWriteSharedData(name, [s dataUsingEncoding:NSUTF8StringEncoding]);
-}
 // 用户复制的普通文本会顶掉 item 0，我们的配置 string 可能在第 N 个 item，
 // 只看 pasteboard.string 会永远读不到、然后反复 addItems 让剪贴板膨胀。
 static NSString * DIGeneralConfigString(void) {
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    // 0.0.34：配置 item 被周期覆写后，SpringBoard 与 MediaRemoteUI 都可能各自补回
-    // 一份，items 里会短暂共存新旧两串。返回最后一份（最新补回的）才不会读到旧值，
-    // 否则远端 DIState 永远停在旧缩放/偏移上，表现就是「滑块拖了没反应」。
+    // 配置 item 被周期覆写后补回，items 里会短暂共存新旧两串。
+    // 返回最后一份（最新补回的），避免读到旧值导致面板改动不生效。
     NSString *last = nil;
     for (NSDictionary *item in pb.items) {
         id v = item[@"public.utf8-plain-text"];
@@ -323,45 +293,6 @@ static void DIEnsureGeneralConfig(void) {
     if (![check isKindOfClass:[NSDictionary class]]) return;
     [pb addItems:@[@{@"public.utf8-plain-text": [kDIPrefix stringByAppendingString:s]}]];
     DILog(@"general pasteboard config restored");
-}
-// 0.0.29：切组后强制把剪贴板里的旧组帧包换成新 blob。
-// MediaRemoteUI 沙盒读不到 shared/frames.bin，帧全靠这个 item；
-// 只在 item 不存在时补回会让已有旧 item 永远不更新，正是「无法切换逐帧图」根因。
-static void DIPublishGeneralFrameBlob(NSData *blob) {
-    if (!blob) return;
-    UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    NSMutableArray *items = [NSMutableArray array];
-    for (NSDictionary *old in pb.items) {
-        if (old[kDIFrameBlobType]) continue;      // 丢掉旧组帧包
-        if (old.count) [items addObject:old];     // 保留配置 string / 状态 item
-    }
-    [items addObject:@{kDIFrameBlobType: blob}];
-    pb.items = items;
-    DILog(@"general pasteboard frame blob replaced (%lu bytes)", (unsigned long)blob.length);
-}
-// 帧包 item 被冲掉时用共享文件里的最新缓存补回；长度不同说明是旧组残留，直接替换。
-static void DIEnsureGeneralFrameBlob(void) {
-    NSData *blob = DISharedData(@"frames.bin");
-    if (!blob) return;
-    UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    BOOL hasBlob = NO, mismatch = NO;
-    for (NSDictionary *item in pb.items) {
-        id v = item[kDIFrameBlobType];
-        if (![v isKindOfClass:[NSData class]]) continue;
-        hasBlob = YES;
-        mismatch = ([v length] != [blob length]);
-        break;
-    }
-    if (hasBlob && !mismatch) return;      // 已是最新组，不写剪贴板
-    // 0.0.34：拖动滑块连续发通知 + 剪贴板周期覆写时，若无节流会反复补发
-    // 2.49MB 帧包（0.0.24 因此删过自愈 timer）。远端已有解码帧兜底，最多 3 秒补一次。
-    static NSTimeInterval lastRestore = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - lastRestore < 3.0) return;
-    lastRestore = now;
-    if (mismatch) { DIPublishGeneralFrameBlob(blob); return; }
-    [pb addItems:@[@{kDIFrameBlobType: blob}]];
-    DILog(@"general pasteboard frame blob restored (%lu bytes)", (unsigned long)blob.length);
 }
 
 // 旧版相册选择器以 base64 传视频；文件名带版本标识，避免新视频覆盖旧文件后 AVPlayer 仍持有旧内容。
@@ -461,32 +392,15 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.dim         = (v = DIConfigValue(cfg, file, @"DimAlpha"))    ? [v floatValue]  : 0.25f;
     self.hideCurtain = (v = DIConfigValue(cfg, file, @"HideCurtain")) ? [v boolValue]   : YES;
 
-    // 逐帧专辑图：紧凑岛 / 展开岛各自开关与帧率，默认关闭、12fps。
+    // 逐帧专辑图（仅紧凑岛）：开关 / 帧率 / 速度 / 组 / 位置微调。
     v = DIConfigValue(cfg, file, @"FrameEnabledCompact");
     self.frameEnabledCompact = v ? [v boolValue] : NO;
-    v = DIConfigValue(cfg, file, @"FrameEnabledExpanded");
-    self.frameEnabledExpanded = v ? [v boolValue] : NO;
     v = DIConfigValue(cfg, file, @"FrameFPSCompact");
     self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
-    v = DIConfigValue(cfg, file, @"FrameFPSExpanded");
-    self.frameFPSExpanded = v ? MIN(30, MAX(5, [v integerValue])) : 12;
-    // 0.0.30：速度倍率 0.25x~3.0x，默认 1.0（不改变原有帧率行为）。
     v = DIConfigValue(cfg, file, @"FrameSpeedCompact");
     self.frameSpeedCompact = v ? MIN(3.0, MAX(0.25, [v floatValue])) : 1.0f;
-    v = DIConfigValue(cfg, file, @"FrameSpeedExpanded");
-    self.frameSpeedExpanded = v ? MIN(3.0, MAX(0.25, [v floatValue])) : 1.0f;
     v = DIConfigValue(cfg, file, @"FrameGroupCompact");
     self.frameGroupCompact = [v isKindOfClass:[NSString class]] ? v : nil;
-    v = DIConfigValue(cfg, file, @"FrameGroupExpanded");
-    self.frameGroupExpanded = [v isKindOfClass:[NSString class]] ? v : nil;
-    // 0.0.30：展开岛逐帧图大小 / 水平 / 垂直微调，与紧凑岛同量程，默认 1 倍不偏移。
-    v = DIConfigValue(cfg, file, @"FrameExpandedScale");
-    self.frameExpandScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
-    v = DIConfigValue(cfg, file, @"FrameExpandedOffsetX");
-    self.frameExpandOffsetX = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
-    v = DIConfigValue(cfg, file, @"FrameExpandedOffsetY");
-    self.frameExpandOffsetY = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
-    // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调，默认 1 倍、不偏移。
     v = DIConfigValue(cfg, file, @"FrameCompactScale");
     self.frameCompactScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
     v = DIConfigValue(cfg, file, @"FrameCompactOffsetX");
@@ -592,16 +506,12 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
           self.enabled, self.dim, self.hideCurtain,
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
-    DILog(@"frame album compact=%d fps=%ld(eff %ld) speed=%.2f group=%@ | expanded=%d fps=%ld(eff %ld) speed=%.2f group=%@",
+    DILog(@"frame album compact=%d fps=%ld(eff %ld) speed=%.2f group=%@",
           self.frameEnabledCompact, (long)self.frameFPSCompact,
           (long)DIEffectiveFPS(self.frameFPSCompact, self.frameSpeedCompact), self.frameSpeedCompact,
-          self.frameGroupCompact ?: @"(auto)",
-          self.frameEnabledExpanded, (long)self.frameFPSExpanded,
-          (long)DIEffectiveFPS(self.frameFPSExpanded, self.frameSpeedExpanded), self.frameSpeedExpanded,
-          self.frameGroupExpanded ?: @"(auto)");
-    DILog(@"frame adjust compact[k=%.2f x=%.1f y=%.1f] expanded[k=%.2f x=%.1f y=%.1f]",
-          self.frameCompactScale, self.frameCompactOffsetX, self.frameCompactOffsetY,
-          self.frameExpandScale, self.frameExpandOffsetX, self.frameExpandOffsetY);
+          self.frameGroupCompact ?: @"(auto)");
+    DILog(@"frame adjust compact[k=%.2f x=%.1f y=%.1f]",
+          self.frameCompactScale, self.frameCompactOffsetX, self.frameCompactOffsetY);
 }
 
 // 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
@@ -762,7 +672,6 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic) CGFloat fps;             // 每秒「显示刷新」次数，上限 30
 @property (nonatomic) CGFloat frameStep;       // 每次刷新前进的数组帧数（抽帧/跳帧）
 @property (nonatomic) CGFloat stepCarry;       // 小数步长的累积余量
-@property (nonatomic) NSUInteger stride;       // 帧包解码时的抽帧步长（1=不抽）
 @property (nonatomic, strong) NSArray<UIImage *> *frames;
 @property (nonatomic) NSInteger index;
 @property (nonatomic, strong) CADisplayLink *link;
@@ -848,21 +757,18 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
     return out;
 }
 
-// 0.0.33：把「期望播放速度」折算成 ≤30 次/秒的主线程刷新 + 跳帧步长。
-// 高倍速不再拉高 CADisplayLink 的图像赋值频率（原来 58 次/秒全是主线程同步解码），
-// 而是每次刷新前进若干帧 —— 即用户说的「抽帧」，速度不变、负载减半。
-static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS, NSUInteger stride) {
-    NSUInteger st = MAX((NSUInteger)1, stride);
-    CGFloat eff = MAX(0.25f, sourceFPS / (CGFloat)st);  // 抽帧后数组帧/秒
+// 把「期望播放速度」折算成 ≤30 次/秒的主线程刷新 + 跳帧步长。
+// 高倍速不再拉高 CADisplayLink 的图像赋值频率，而是每次刷新前进若干帧，
+// 速度不变、主线程负载可控。
+static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
+    CGFloat eff = MAX(0.25f, sourceFPS);
     if (!isfinite(eff)) eff = 30.0f;
     CGFloat refresh = MIN(30.0f, MAX(1.0f, eff));
     CGFloat step = eff / refresh;
-    // 0.0.34：attach 每 0.2s 甚至每个 layout hook 都会调这里，无条件清零 stepCarry
-    // 会把小数步长累积永远打断（例 2.9 帧/次退化成 2 帧/次），播放速度忽快忽慢。
-    // 只有播放参数真正变化时才复位。
-    BOOL changed = (clip.stride != st || fabs(clip.fps - refresh) > 0.01 ||
+    // attach 每 0.2s 会调这里，无条件清零 stepCarry 会把小数步长累积打断
+    //（例 2.9 帧/次退化成 2 帧/次）。只有播放参数真正变化时才复位。
+    BOOL changed = (fabs(clip.fps - refresh) > 0.01 ||
                     fabs(clip.frameStep - step) > 0.001);
-    clip.stride = st;
     clip.fps = refresh;
     clip.frameStep = step;
     if (changed || !isfinite(clip.stepCarry)) clip.stepCarry = 0;
@@ -1127,9 +1033,9 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 即「展开岛返回紧凑岛后紧凑岛逐帧图错位」的根因。
     BOOL kindChanged = (sDIFrameLastKind != cur);
     sDIFrameLastKind = cur;
-    // 远端 MediaRemoteUI 已接管展开态大封面时，SpringBoard 侧这层（0.0.19 的放大/偏移）
-    // 只会叠出一个错位的方块，直接停用；远端没上报就继续保留旧逻辑兜底。
-    if (cur == DIIslandExpanded && DIRemoteReportedAlive()) {
+    // 0.0.36：展开岛逐帧功能已整体删除。展开态不叠任何逐帧层，
+    // 残留的本地层一律停掉并隐藏，避免展开动画里冒出错位方块。
+    if (cur == DIIslandExpanded) {
         UIView *a = [container viewWithTag:kDIFrameTag];
         DIFrameClip *c = a ? objc_getAssociatedObject(a, &kDIFrameClipKey) : nil;
         if (c) { [c stop]; [c restoreAlbum]; c.albumView = nil; c.frames = nil; }
@@ -1138,13 +1044,10 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     }
     DIState *st = [DIState shared];
     NSString *sfx = DISuffix(cur);
-    BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
-    // 0.0.30：帧率 × 速度倍率，紧凑/展开各自独立。
-    NSInteger fps = (cur == DIIslandExpanded)
-        ? DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded)
-        : DIEffectiveFPS(st.frameFPSCompact, st.frameSpeedCompact);
-    NSString *want = (cur == DIIslandExpanded) ? st.frameGroupExpanded : st.frameGroupCompact;
-    NSString *dir = DIFrameActiveDir(cur, want);
+    BOOL enabled = st.enabled && st.frameEnabledCompact;
+    NSInteger fps = DIEffectiveFPS(st.frameFPSCompact, st.frameSpeedCompact);
+    NSString *want = st.frameGroupCompact;
+    NSString *dir = DIFrameActiveDir(want);
     UIView *anim = [container viewWithTag:kDIFrameTag];
     BOOL healed = NO;
     // 系统若把逐帧层挪到别处/移除后又被 viewWithTag 找到，重新挂回容器。
@@ -1191,7 +1094,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
                            pr.origin.y + pr.size.height <= ch0 + 2);
         if (cur != DIIslandCompact || prevInside) { album = prev; r = pr; }
     }
-    // 展开岛里可能有多个封面（小 portal + 大 artwork），全部隐藏，避免漏掉一个。
+    // 岛里可能有多个封面视图，全部隐藏，避免漏掉一个。
     NSMutableArray<UIView *> *hideViews = [NSMutableArray array];
     for (NSDictionary *info in infos) {
         if (hideViews.count >= 8) break;
@@ -1243,20 +1146,12 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     BOOL inside = (valid && r.origin.x >= -2 && r.origin.y >= -2 &&
                    r.origin.x + r.size.width <= container.bounds.size.width + 2 &&
                    r.origin.y + r.size.height <= container.bounds.size.height + 2);
-    // 0.0.26：紧凑态真封面由 MediaRemoteUI 跨进程渲染，SpringBoard 侧拿不到坐标，
-    // 任何落在岛外的换算结果都只会造成错位，一律退回岛左侧兜底框。
+    // 紧凑态封面换算后若落在岛外，只会造成错位，一律退回岛左侧兜底框。
     if (!valid || (cur == DIIslandCompact && !inside)) {
         r = DIFallbackAlbumFrame(container, cur);
         inside = NO;
     }
-    // 展开岛实测（container 407x196）：UIView 层级里只有 26x22 的紧凑态小 portal，
-    // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，展开态封面由
-    // _UIScenePresentationView → _UIContextLayerHostView 的 CALayerHost 整块跨进程渲染，
-    // SpringBoard 侧既压不到、也拿不到封面子 layer 的坐标。
-    // 0.0.23：展开态大封面由 MediaRemoteUI 远端接管，0.0.19 的放大/偏移三个参数
-    // 彻底停用。用户曾把 FrameExpandedScale 调到 2.89，会叠出 75x75 错位方块；
-    // 这里即便远端心跳暂时没到，也只用原始封面 rect，绝不再放大或平移。
-    // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调（面板三滑块）。
+    // 紧凑岛逐帧图大小 / 水平 / 垂直微调（面板三滑块）。
     // 以封面 rect 中心为锚缩放后平移，再夹回 container.bounds，避免调出岛外。
     if (cur == DIIslandCompact) {
         CGFloat k = MIN(2.0f, MAX(0.5f, st.frameCompactScale));
@@ -1284,7 +1179,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
     NSString *sig = DIFrameSignatureCached(dir);
-    DIConfigureClipPlayback(clip, (CGFloat)fps, 1);   // 本地目录帧已由 DIFrameThumb 预解码
+    DIConfigureClipPlayback(clip, (CGFloat)fps);   // 本地目录帧已由 DIFrameThumb 预解码
     CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (![clip.dir isEqualToString:dir] || ![clip.signature isEqualToString:sig]) {
@@ -1423,14 +1318,13 @@ static void DIScheduleFrameRefresh(void) {
 static NSTimeInterval sDILastRebuild = 0;
 
 static void DIKeepAliveTick(void) {
-    // 0.0.34：设备上有进程周期性整体覆写 generalPasteboard，配置 string 会被冲掉，
-    // 导致 MediaRemoteUI 读不到最新面板值、两边 DIState 不一致。这里用小数据
-    // 定时补回（不像 2.49MB 帧包那样空转），远端 0.2s tick 即可读到。
+    // 设备上有进程周期性整体覆写 generalPasteboard，配置 string 会被冲掉，
+    // 这里用共享文件里的小数据定时补回，避免面板改动丢失。
     DIEnsureGeneralConfig();
     DIState *st = [DIState shared];
     // 逐帧层保活：打开文件夹、切换前后台、系统重建岛内容时，容器不一定触发布局，
     // 但封面 alpha / 子视图层级会被系统改回去。定时把逐帧层压回去，1.5s 内自愈。
-    if (st.enabled && (st.frameEnabledCompact || st.frameEnabledExpanded)) DIFrameHealVisible();
+    if (st.enabled && st.frameEnabledCompact) DIFrameHealVisible();
     if (!st.enabled) return;
     for (UIView *v in [DIBackgroundViews() copy]) {
         if (v.hidden || !v.superview) continue;   // 只保活当前显示的那一层
@@ -1460,9 +1354,7 @@ static void DIKeepAliveTick(void) {
 
 #pragma mark - Hooks
 
-// 0.0.20：把 SpringBoard 专属 hook 收进独立 group。
-// 同一个 dylib 也会注入 com.apple.MediaRemoteUI（跨进程封面的生产端），
-// 那边不能 hook SpringBoard 的类，也不能跑视频/背景/保活逻辑。
+// SpringBoard 专属 hook 收进独立 group，避免误注入其它进程。
 %group DISpringBoard
 
 %hook SBSystemApertureContainerView
@@ -1574,7 +1466,7 @@ static void DIFrameFastTick(void) {
         DILog(@"island fast switch -> %@ (visible=%.2f)", DISuffix(cur), DIVisibleWidth(container));
         return;
     }
-    if ((st.frameEnabledCompact || st.frameEnabledExpanded) && now - sDIFastLastHeal >= 0.6) {
+    if (st.frameEnabledCompact && now - sDIFastLastHeal >= 0.6) {
         sDIFastLastHeal = now;
         DIFrameHealVisible();
     }
@@ -1623,608 +1515,13 @@ static void DIFrameFastTick(void) {
 
 %end   // DISpringBoard
 
-#pragma mark - MediaRemoteUI：跨进程封面的生产端（0.0.20）
-
-// 展开岛真正的专辑封面由 com.apple.MediaRemoteUI 进程渲染，SpringBoard 侧只有
-// 一整块 CALayerHost（实测 407.33x488.8），既压不到 alpha 也拿不到坐标。
-// 0.0.20 起把逐帧层放到内容生产端：直接 hook MRU* 视图，用 artworkView 的
-// frame 定位，压掉它的 alpha，再叠自己的逐帧 UIImageView —— 天然精确对齐。
-static BOOL DIInRemoteUI(void) {
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-    if ([bid isEqualToString:kDIRemoteBundle]) return YES;
-    // 有些系统 UI 守护进程 mainBundle 取不到 bundle id，用进程名兜底。
-    return [[[NSProcessInfo processInfo] processName] isEqualToString:@"MediaRemoteUI"];
-}
-
-// 0.0.23：远端心跳用 Darwin 通知，状态写共享文件，不再依赖 generalPasteboard。
-static void DIRemoteHeartbeat(void) {
-    notify_post([kDIRemoteAliveNotify UTF8String]);
-}
-static BOOL DIRemoteReportedAlive(void) {
-    if ([NSDate timeIntervalSinceReferenceDate] < sDIRemoteAliveUntil) return YES;
-    // 共享文件兜底：远端至少注入过（心跳还没到 / 通知丢失时不至于误判）
-    NSString *s = DISharedString(@"remote.txt");
-    return s.length > 0;
-}
-static NSString *sDIRemoteLastStatus = nil;
-// 0.0.24：设备上有进程周期性整体覆写 generalPasteboard，状态 item 会被冲掉。
-// 远端 1 秒 tick 会用最近一次状态把它补回，保证主机侧探针随时能读。
-static void DIRemoteEnsureStatusItem(void) {
-    if (!sDIRemoteLastStatus) return;
-    UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    for (NSDictionary *item in pb.items)
-        if (item[kDIRemoteStateType]) return;
-    [pb addItems:@[@{kDIRemoteStateType: sDIRemoteLastStatus}]];
-}
-static void DIRemoteWriteStatus(NSString *s) {
-    sDIRemoteLastStatus = [s copy];
-    DIWriteSharedString(@"remote.txt", s);
-    DIRemoteEnsureStatusItem();
-}
-static void DIRemoteReportLoaded(void) {
-    DIRemoteWriteStatus(@"LOADED");
-    DIRemoteHeartbeat();
-    DILog(@"remote process loaded (shared file + heartbeat)");
-}
-// 0.0.24 诊断增强：把 content/host 的真实几何与 transform 一起带出来，
-// 便于判断「逐帧铺满整岛」是 frame 变大还是父视图 transform 连带放大。
-// 0.0.27 延迟诊断：展开首次满足可见 → 首帧图像落屏的毫秒数。
-static NSTimeInterval sDIRemoteFirstVisible = 0;
-static NSTimeInterval sDIRemoteFirstFrameAt = 0;
-static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUInteger frames, NSString *extra) {
-    static NSString *last = nil;
-    CGRect win = content ? [content convertRect:content.bounds toView:nil] : CGRectZero;
-    NSString *lat = (sDIRemoteFirstFrameAt > 0 && sDIRemoteFirstVisible > 0)
-        ? [NSString stringWithFormat:@"|first=%.0fms",
-           (sDIRemoteFirstFrameAt - sDIRemoteFirstVisible) * 1000.0]
-        : @"|first=n/a";
-    NSString *s = [NSString stringWithFormat:
-        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@%@|%lu%@",
-        [host class], [content class],
-        NSStringFromCGRect(animRect),
-        content ? NSStringFromCGRect(content.frame) : @"nil",
-        NSStringFromCGRect(host.bounds),
-        NSStringFromCGAffineTransform(host.transform),
-        NSStringFromCGRect(win),
-        lat,
-        (unsigned long)frames, extra ?: @""];
-    if ([s isEqualToString:last]) return;
-    last = [s copy];
-    DIRemoteWriteStatus(s);
-    DIRemoteHeartbeat();
-    DILog(@"remote status reported %@", s);
-}
-static CGFloat const kDIRemoteMinSide = 34.0f;   // 只接手展开态大封面，紧凑态小 portal 仍由 SpringBoard 侧负责
-// 0.0.24：展开动画期间 artworkView / 容器会被放大到接近整块岛，
-// 直接 anim.frame = content.frame 会让逐帧层跟着铺满整个岛（用户实机反馈）。
-// 逐帧层只做「专辑封面替身」，边长必须锁在受控范围内。
-static CGFloat const kDIRemoteMaxSide = 140.0f;
-
-static NSDictionary * DIRemoteConfig(void) {
-    NSData *d = DISharedData(@"config.json");
-    if (!d) {
-        NSString *raw = DIGeneralConfigString();
-        if ([raw hasPrefix:kDIPrefix])
-            d = [[raw substringFromIndex:kDIPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
-    }
-    if (!d) return nil;
-    NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-    return [c isKindOfClass:[NSDictionary class]] ? c : nil;
-}
-
-// SpringBoard 侧：给素材目录签发 sandbox extension，token 写进共享配置。
-static void DIPublishFrameSandboxToken(void) {
-    typedef char *(*IssueFn)(const char *, const char *, uint32_t);
-    IssueFn issue = (IssueFn)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
-    if (!issue) return;
-    char *tok = issue("com.apple.app-sandbox.read", [kDIFrameRoot fileSystemRepresentation], 0);
-    if (!tok) return;
-    NSString *token = [NSString stringWithUTF8String:tok] ?: @"";
-    free(tok);
-    NSData *base = DISharedData(@"config.json") ?: [NSData dataWithContentsOfFile:DICachePath()];
-    NSMutableDictionary *c = base ? [NSJSONSerialization JSONObjectWithData:base
-        options:NSJSONReadingMutableContainers error:nil] : nil;
-    if (![c isKindOfClass:[NSMutableDictionary class]]) return;
-    if ([c[@"SbxToken"] isEqualToString:token]) return;
-    c[@"SbxToken"] = token;
-    NSData *d = [NSJSONSerialization dataWithJSONObject:c options:0 error:nil];
-    if (d) DIWriteSharedData(@"config.json", d);
-    DILog(@"frame sandbox token published (%lu chars)", (unsigned long)token.length);
-}
-
-// 0.0.23 主通道：SpringBoard 把展开岛组的帧缩到 96px 打包写进共享文件 frames.bin，
-// generalPasteboard 只作为「远端读不到文件」时的兜底（用 addItems 追加，绝不清空用户内容）。
-static void DIPublishFrameBlob(void) {
-    DIState *st = [DIState shared];
-    NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
-    NSArray *paths = DIFramePaths(dir);
-    if (paths.count == 0) return;
-    static NSString *lastSig = nil;
-    NSString *sig = [NSString stringWithFormat:@"%@|%@", dir, DIFrameSignatureCached(dir) ?: @""];
-    if ([sig isEqualToString:lastSig] && DISharedData(@"frames.bin")) {
-        DIEnsureGeneralFrameBlob();
-        return;
-    }
-    lastSig = [sig copy];
-    // 缩略解码放后台，避免主线程卡住岛布局动画；文件与剪贴板写入回主线程。
-    NSArray *snapshot = [paths copy];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSMutableData *blob = [NSMutableData data];
-        uint32_t n = (uint32_t)MIN(snapshot.count, 2000);
-        [blob appendBytes:&n length:4];
-        for (NSUInteger i = 0; i < n; i++) {
-            UIImage *im = DIFrameThumb(snapshot[i], 96.0);
-            NSData *png = im ? UIImagePNGRepresentation(im) : nil;
-            uint32_t len = (uint32_t)MIN(png.length, 1u << 20);
-            [blob appendBytes:&len length:4];
-            if (len) [blob appendData:png];
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DIWriteSharedData(@"frames.bin", blob);
-            DIEnsureGeneralConfig();
-            DIPublishGeneralFrameBlob(blob);   // 0.0.29：切组必须替换旧 item
-            DILog(@"frame blob published (shared file) %lu frames %lu bytes",
-                  (unsigned long)n, (unsigned long)blob.length);
-        });
-    });
-}
-
-// 0.0.33：最多解码 120 帧，超出部分按 stride 抽帧；解码在后台线程做。
-static NSUInteger const kDIFrameMaxDecoded = 120;
-
-// 强制把 PNG 解码成 bitmap-backed UIImage。UIImage imageWithData: 是惰性解码，
-// 真正解码发生在主线程把 image 赋给 imageView 时 —— 198 张 PNG 在 CADisplayLink
-// 里逐张同步解码，正是「展开岛逐帧图卡顿」的主因。
-static UIImage * DIDecodeImageNow(NSData *d) {
-    UIImage *src = [UIImage imageWithData:d];
-    if (!src) return nil;
-    CGImageRef cg = src.CGImage;
-    if (!cg) return src;
-    size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
-    if (w == 0 || h == 0) return src;
-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(w, h), NO, 1.0);
-    [src drawInRect:CGRectMake(0, 0, w, h)];
-    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return out ?: src;
-}
-
-static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob, NSUInteger *outStride) {
-    if (!blob) return nil;
-    const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
-    NSUInteger L = blob.length;
-    if (L < 4) return nil;
-    uint32_t n; memcpy(&n, p, 4); p += 4;
-    if (n > 2000) return nil;
-    // 抽帧：DORO 241 帧 / 玻璃方块 198 帧，只解 120 帧以内，
-    // 播放时按 stride 补偿帧率，动画总时长保持不变。
-    NSUInteger stride = (n > kDIFrameMaxDecoded)
-        ? (NSUInteger)ceil((double)n / (double)kDIFrameMaxDecoded) : 1;
-    if (outStride) *outStride = stride;
-    NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n / stride + 1];
-    for (uint32_t i = 0; i < n; i++) {
-        if ((NSUInteger)(p - base) + 4 > L) break;
-        uint32_t len; memcpy(&len, p, 4); p += 4;
-        if (len == 0 || (NSUInteger)(p - base) + len > L) break;
-        if (i % stride == 0) {
-            NSData *d = [NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO];
-            UIImage *im = DIDecodeImageNow(d);
-            if (im) [imgs addObject:im];
-        }
-        p += len;
-    }
-    return imgs;
-}
-
-// 0.0.29：MediaRemoteUI 沙盒实测读不到 shared/frames.bin（探针 dirs/framesBin 均为 -1），
-// 帧包实际走 generalPasteboard 的 blob item。统一取数入口，优先共享文件、回退剪贴板。
-static NSData * DIRemoteBlobData(void) {
-    NSData *blob = DISharedData(@"frames.bin");
-    if (blob) return blob;
-    for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
-        id v = item[kDIFrameBlobType];
-        if ([v isKindOfClass:[NSData class]]) return v;
-    }
-    return nil;
-}
-// 帧包变化签名（长度 + 首 32 字节）。SpringBoard 的 DIPublishFrameBlob 是后台异步
-// 解码再写 item，Darwin 通知到达时远端读到的往往还是旧组 blob；0.0.28 用文件属性
-// 作签名在远端恒为 nil，改成基于实际取到的 blob 才能检测切组。
-static NSString * DIFrameBlobSignature(void) {
-    NSData *blob = DIRemoteBlobData();
-    if (!blob) return nil;
-    const uint8_t *p = (const uint8_t *)blob.bytes;
-    NSUInteger n = MIN((NSUInteger)32, blob.length);
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%lu:", (unsigned long)blob.length];
-    for (NSUInteger i = 0; i < n; i++) [s appendFormat:@"%02x", p[i]];
-    return s;
-}
-// 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用。
-static NSArray<UIImage *> *sDIRemotePreloaded = nil;
-static NSUInteger sDIRemotePreloadedLen = 0;
-static NSUInteger sDIRemotePreloadedStride = 1;   // 0.0.33：解码抽帧步长，用于补偿播放速度
-static NSString *sDIRemoteBlobSig = nil;
-// 0.0.34：后台解码在途标志 + 最后一份可用帧序列。
-// 设备上有进程周期性整体覆写 generalPasteboard，帧包 item 会瞬时消失；
-// 旧逻辑此时把 clip.frames 清空、又解不到新包，动画直接冻结（用户说的「卡死」）。
-static BOOL sDIRemotePreloading = NO;
-static NSArray<UIImage *> *sDIRemoteLastGoodFrames = nil;
-// 0.0.30：MediaRemoteUI 空闲时会被系统挂起，Darwin 通知常常丢失，
-// 面板里改的展开岛参数（缩放/偏移/速度）在远端 DIState 里一直是旧值。
-// tick 唤醒时比对剪贴板配置签名，变化就 reload，保证展开瞬间参数已生效。
-static NSString *sDIRemoteConfigRaw = nil;
-// 0.0.34：剪贴板被周期覆写冲掉配置串后，MediaRemoteUI 沙盒读不到 shared/config.json，
-// 两边 DIState 会各自回退到进程私有缓存，出现「面板改了缩放但远端还是旧值」。
-// 远端用最近一次有效配置串把 item 补回去（addItems 不覆盖用户内容）。
-static void DIRemoteEnsureConfigItem(void) {
-    if (DIGeneralConfigString()) return;
-    NSString *raw = sDIRemoteConfigRaw;
-    if (![raw hasPrefix:kDIPrefix]) return;
-    [[UIPasteboard generalPasteboard] addItems:@[@{@"public.utf8-plain-text": raw}]];
-}
-static void DIRemoteCheckConfig(void) {
-    NSString *raw = DIGeneralConfigString();
-    if (!raw) {                            // 剪贴板被周期覆写时保持上次配置并补回
-        DIRemoteEnsureConfigItem();
-        return;
-    }
-    // NSString 的 hash 对长字符串只采样部分字符，1.5 -> 1.2 这类等长改动会漏检，
-    // 必须整串比较，否则面板拖动后远端 DIState 一直是旧值。
-    if (sDIRemoteConfigRaw && [raw isEqualToString:sDIRemoteConfigRaw]) return;
-    sDIRemoteConfigRaw = [raw copy];
-    [[DIState shared] reload];
-    DILog(@"remote config changed, DIState reloaded (%lu bytes)", (unsigned long)raw.length);
-}
-static void DIRemoteTick(void);
-static void DIRemotePreloadFrames(void) {
-    if (sDIRemotePreloading) return;      // 同一时刻只排一个解码任务
-    NSData *blob = DIRemoteBlobData();
-    if (!blob) return;                    // 帧包被瞬时冲掉：保留已有帧，不清缓存
-    NSString *sig = DIFrameBlobSignature();
-    NSUInteger len = blob.length;
-    if (sDIRemotePreloaded && sDIRemotePreloadedLen == len &&
-        sig && [sig isEqualToString:sDIRemoteBlobSig]) return;
-    sDIRemoteBlobSig = [sig copy];   // 同步记录，异步解码期间文件再变也能被 tick 发现
-    sDIRemotePreloading = YES;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSUInteger stride = 1;
-        NSArray *imgs = DIRemoteDecodeBlob(blob, &stride);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            sDIRemotePreloading = NO;
-            if (imgs.count) {
-                sDIRemotePreloaded = imgs;
-                sDIRemoteLastGoodFrames = imgs;   // 永久兜底：剪贴板再被冲掉也有帧可播
-                sDIRemotePreloadedLen = len;
-                sDIRemotePreloadedStride = MAX((NSUInteger)1, stride);
-            }
-            DILog(@"remote frames preloaded %lu frames (stride %lu) %lu bytes sig=%@",
-                  (unsigned long)imgs.count, (unsigned long)sDIRemotePreloadedStride,
-                  (unsigned long)len, sDIRemoteBlobSig);
-            DIRemoteTick();   // 预热完成立刻给 clip 补帧，不等下一轮 0.2s
-        });
-    });
-}
-static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
-    NSString *sig = DIFrameBlobSignature();
-    // 命中缓存前必须校验当前 blob 签名，否则切组后永远返回旧组帧。
-    if (sDIRemotePreloaded.count && sig && [sig isEqualToString:sDIRemoteBlobSig])
-        return sDIRemotePreloaded;
-    // 0.0.33：绝不在主线程同步解码整包 PNG（原来这里会卡住展开动画）。
-    // 交给后台预热，完成回调会 DIRemoteTick 立即补帧。
-    DIRemotePreloadFrames();
-    // 0.0.34：帧包被周期覆写瞬时读不到时，绝不能返回 nil —— 那会让 clip.frames
-    // 变空、CADisplayLink 空转，画面冻结在最后一帧。先继续播最后一份有效序列。
-    if (sDIRemotePreloaded.count) return sDIRemotePreloaded;
-    if (sDIRemoteLastGoodFrames.count) return sDIRemoteLastGoodFrames;
-    return nil;
-}
-
-static void DIConsumeFrameSandboxToken(void) {
-    NSString *token = DIRemoteConfig()[@"SbxToken"];
-    if (![token isKindOfClass:[NSString class]] || token.length == 0) return;
-    typedef int (*ConsumeFn)(const char *);
-    ConsumeFn consume = (ConsumeFn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
-    if (!consume) return;
-    DILog(@"frame sandbox token consumed handle=%d", consume([token UTF8String]));
-}
-
-// 在远端 MRU 视图上叠逐帧层：定位直接用 artworkView.frame，不需要猜坐标。
-// 0.0.34：重入保护。6 个 layout/frame/hidden hook 都会调 attach，而 attach 里的
-// bringSubviewToFront / anim.frame 赋值又可能触发 host 重新布局，展开动画期间
-// 高频递归会把主线程压死（用户说的「卡死」另一来源）。
-static BOOL sDIRemoteAttachBusy = NO;
-static void DIRemoteAttachInner(UIView *host);
-static void DIRemoteAttach(UIView *host) {
-    if (!host || sDIRemoteAttachBusy) return;
-    sDIRemoteAttachBusy = YES;
-    @try { DIRemoteAttachInner(host); }
-    @finally { sDIRemoteAttachBusy = NO; }
-}
-static CGRect sDIRemoteLastGoodRect = CGRectZero;
-static void DIRemoteAttachInner(UIView *host) {
-    DIState *st = [DIState shared];
-    BOOL on = st.enabled && st.frameEnabledExpanded;
-    UIView *anim = [host viewWithTag:kDIFrameTag];
-    DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
-
-    UIView *content = nil;
-    // 0.0.25：展开态真实封面是 MRUActivityNowPlayingView 的 artworkViews 数组
-    // （实测返回 2 个 MRUActivityArtworkView，第一个 66x66 在左侧 accessory 里）。
-    // 旧代码只找 artworkView 单选，取不到就退回 host.bounds(407.33x196)，
-    // 正是「逐帧变大覆盖整个岛」的根因。
-    if ([host respondsToSelector:@selector(artworkViews)]) {
-        id arr = ((id (*)(id, SEL))objc_msgSend)(host, @selector(artworkViews));
-        if ([arr isKindOfClass:[NSArray class]]) {
-            for (UIView *v in (NSArray *)arr) {
-                if (![v isKindOfClass:[UIView class]] || v.tag == kDIFrameTag) continue;
-                if (MIN(v.bounds.size.width, v.bounds.size.height) >= kDIRemoteMinSide) {
-                    content = v; break;
-                }
-            }
-        }
-    }
-    if (!content && [host respondsToSelector:@selector(artworkView)]) {
-        UIView *v = ((UIView *(*)(id, SEL))objc_msgSend)(host, @selector(artworkView));
-        if ([v isKindOfClass:[UIView class]]) content = v;
-    }
-    if (!content) {
-        for (UIView *v in host.subviews) {
-            if (v.tag != kDIFrameTag && [v isKindOfClass:[UIImageView class]]) { content = v; break; }
-        }
-    }
-    // 0.0.24：绝不退回 host.bounds。0.0.25：把封面 bounds 转换到 host 坐标系，
-    // accessory/父视图层级与 transform 都自动处理，anim 仍挂在 host 上。
-    CGRect src = content ? [content convertRect:content.bounds toView:host] : CGRectZero;
-    BOOL big = (src.size.width >= kDIRemoteMinSide && src.size.height >= kDIRemoteMinSide);
-    // 0.0.26：收起成紧凑岛后，展开态 window 会隐藏/缩回小尺寸。若不判可见性，
-    // 远端这层会继续播帧、继续把 MRUActivityArtworkView 的 alpha 压成 0，
-    // 紧凑岛封面被误隐藏，看起来就像逐帧层错位/残留。
-    UIWindow *w = host.window;
-    BOOL visible = w && !w.hidden && w.alpha > 0.01 &&
-                   w.bounds.size.width >= DIExpandedMinWidth();
-    NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
-    if (!visible) {
-        sDIRemoteFirstVisible = 0;
-        sDIRemoteFirstFrameAt = 0;
-    } else if (sDIRemoteFirstVisible == 0) {
-        sDIRemoteFirstVisible = nowRef;
-    }
-    if (!on || !content || !big || !visible || host.hidden || host.alpha < 0.01) {
-        // 0.0.35：不再 stop displayLink。visible 判据在展开/收起过渡里会反复抖动，
-        // 每次抖动都 stop/start 会让动画冻结在某一帧（实测 idx 卡在 11 不动）。
-        // tick 内已有 animView.hidden 检查，隐藏时几乎零开销；保持 link 存活，
-        // 展开瞬间即可无缝续播。
-        if (clip) { [clip restoreAlbum]; clip.albumView = nil; }
-        // 0.0.34：绝不清零 frame。清零后某个 layout hook 又把 hidden 设回 NO，
-        // 就成了「有图但 0×0 不可见」，用户拖动缩放/水平/垂直滑块完全看不到效果。
-        if (anim) anim.hidden = YES;
-        return;
-    }
-    // 以真实封面中心为锚、边长锁在 [min,max] 的方块。展开动画把 artworkView
-    // 放大到接近整岛时，逐帧层不再跟着放大；center 不动，两者视觉中心始终对齐。
-    CGFloat side = MIN(src.size.width, src.size.height);
-    side = MIN(kDIRemoteMaxSide, MAX(kDIRemoteMinSide, side));
-    // convertRect:toView:nil 会带上父链 transform，拿到的是屏幕上的视觉尺寸；
-    // 若祖先视图正在做展开缩放，按同比例缩小 anim，抵消连带放大。
-    CGRect win = [content convertRect:content.bounds toView:nil];
-    CGFloat vis = MIN(win.size.width, win.size.height);
-    if (vis > kDIRemoteMaxSide * 1.15f && vis > 0)
-        side = MAX(kDIRemoteMinSide * 0.5f, side * (kDIRemoteMaxSide / vis));
-    CGPoint ctr = CGPointMake(src.origin.x + src.size.width / 2.0f,
-                              src.origin.y + src.size.height / 2.0f);
-    CGRect r = CGRectMake(ctr.x - side / 2.0f, ctr.y - side / 2.0f, side, side);
-    // 0.0.30：展开岛逐帧图大小 / 水平移动 / 垂直移动（面板三滑块）。
-    // 以真实封面中心为锚缩放后平移，再夹回 host.bounds，避免调出展开岛可视区。
-    {
-        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameExpandScale));
-        CGFloat w = r.size.width * k, h = r.size.height * k;
-        CGPoint c2 = CGPointMake(r.origin.x + r.size.width / 2.0f,
-                                 r.origin.y + r.size.height / 2.0f);
-        CGRect t = CGRectMake(c2.x - w / 2.0f + st.frameExpandOffsetX,
-                              c2.y - h / 2.0f + st.frameExpandOffsetY, w, h);
-        // 展开/收起动画期间 host.bounds 会短暂缩到 214x56，直接按它夹回会把
-        // 逐帧层挤到负坐标（0.0.26 修过的错位）。用展开岛最小尺寸做下限，
-        // 过渡态也按稳定参考框夹，完全展开后才用真实 bounds。
-        CGFloat cw = MAX(DIExpandedMinWidth(), host.bounds.size.width);
-        CGFloat ch = MAX(140.0f, host.bounds.size.height);
-        // 0.0.34：与紧凑岛一致放宽 ±80，负值偏移不再被夹成 0（无法移动位置）。
-        CGFloat slack = 80.0f;
-        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, -slack), cw - t.size.width + slack);
-        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, -slack), ch - t.size.height + slack);
-        r = t;
-    }
-    // 0.0.34：过渡态偶尔算出 0 / NaN 的 rect，沿用上一次有效几何，
-    // 绝不再让逐帧层变成 0×0（有图却看不见 = 缩放与移动滑块像失效）。
-    if (!isfinite(r.origin.x) || !isfinite(r.origin.y) ||
-        r.size.width < 1 || r.size.height < 1) {
-        if (sDIRemoteLastGoodRect.size.width >= 1) r = sDIRemoteLastGoodRect;
-        else return;
-    }
-    sDIRemoteLastGoodRect = r;
-
-    if (!anim) {
-        anim = [[UIImageView alloc] initWithFrame:r];
-        anim.tag = kDIFrameTag;
-        ((UIImageView *)anim).contentMode = UIViewContentModeScaleAspectFill;
-        anim.clipsToBounds = YES;
-        anim.userInteractionEnabled = NO;
-        anim.backgroundColor = [UIColor clearColor];
-        [host addSubview:anim];
-        DILog(@"remote frame animator on %@ frame=%@", [host class], NSStringFromCGRect(r));
-    }
-    if (!clip) {
-        clip = [DIFrameClip new];
-        objc_setAssociatedObject(anim, &kDIFrameClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    clip.animView = anim;
-    [DIFrameClips() addObject:clip];
-    if (content) {
-        clip.albumView = content;
-        clip.savedAlpha = content.alpha;
-        [clip hideAlbums:@[content]];   // 远端是真 UIView，压 alpha 一定生效
-    }
-    anim.frame = r;
-    anim.hidden = NO;
-    [host bringSubviewToFront:anim];
-    CGFloat cr = content.layer.cornerRadius;
-    anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
-
-    // 0.0.33：远端帧包按 stride 抽帧解码过，播放速度要除以 stride 才等价于原始序列。
-    NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
-    BOOL readable = (DIFramePaths(dir).count > 0);
-    NSUInteger stride = readable ? 1 : MAX((NSUInteger)1, sDIRemotePreloadedStride);
-    DIConfigureClipPlayback(clip,
-        (CGFloat)DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded), stride);
-    NSString *key = readable ? dir : [@"pb://" stringByAppendingString:(st.frameGroupExpanded ?: @"default")];
-    NSString *sig = readable ? (DIFrameSignatureCached(dir) ?: @"") : @"pb";
-    if (![clip.dir isEqualToString:key] || ![clip.signature isEqualToString:sig]) {
-        clip.dir = key;
-        clip.signature = sig;
-        clip.lastLoadTime = [NSDate timeIntervalSinceReferenceDate];
-        if (readable) {
-            [clip loadAsync:MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0))];
-        } else {
-            NSArray *imgs = DIRemoteFramesFromPasteboard();
-            clip.frames = imgs;
-            clip.index = 0;
-            clip.lastStamp = 0;
-            if (imgs.count) ((UIImageView *)anim).image = imgs[0];
-            DILog(@"remote frames from pasteboard: %lu", (unsigned long)imgs.count);
-        }
-    } else if (clip.frames.count == 0 &&
-               [NSDate timeIntervalSinceReferenceDate] - clip.lastLoadTime > 0.3) {
-        clip.lastLoadTime = [NSDate timeIntervalSinceReferenceDate];
-        if (readable) [clip loadAsync:MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0))];
-        else {
-            clip.frames = DIRemoteFramesFromPasteboard();
-            clip.index = 0;
-            clip.lastStamp = 0;
-            if (clip.frames.count) ((UIImageView *)anim).image = clip.frames[0];
-        }
-    }
-    [clip start];
-    if (sDIRemoteFirstFrameAt == 0 && sDIRemoteFirstVisible > 0 &&
-        ((UIImageView *)anim).image)
-        sDIRemoteFirstFrameAt = [NSDate timeIntervalSinceReferenceDate];
-    DIRemoteReport(host, content, r, clip.frames.count,
-        [NSString stringWithFormat:@"|stride=%lu|fps=%.1f|step=%.2f",
-            (unsigned long)clip.stride, clip.fps, clip.frameStep]);
-}
-
-// 0.0.27：主动在 window 树里找展开态 host。
-// 旧 tick 只遍历已建立的 DIFrameClips 弱表 —— 展开动画早期 visible 判据挡掉首次
-// attach 时 anim/clip 根本没创建，弱表为空，tick 没有任何 host 可重新 attach，
-// 只能等下一次 layoutSubviews/setFrame:，这就是「展开后逐帧迟迟不出现」的主因。
-static NSUInteger sDIDiscoverVisits = 0;
-static void DICollectMRUHosts(UIView *v, NSInteger depth, NSMutableArray *out) {
-    if (!v || depth > 12 || out.count >= 4 || ++sDIDiscoverVisits > 400) return;
-    static Class cls = Nil;
-    if (!cls) cls = objc_getClass("MRUActivityNowPlayingView");
-    if (cls && [v isKindOfClass:cls]) { [out addObject:v]; return; }
-    for (UIView *s in v.subviews) DICollectMRUHosts(s, depth + 1, out);
-}
-static void DIRemoteTick(void) {
-    DIRemoteCheckConfig();   // 0.0.30：唤醒时补一次配置同步（通知可能被挂起吞掉）
-    DIFrameClipReap();
-    // 0.0.28：SpringBoard 异步重打包完成后才落地新组 blob，这里主动检测并
-    // 强制所有 clip 丢弃旧帧序列，下一轮 attach 立即按新组重载。
-    NSString *bs = DIFrameBlobSignature();
-    // 0.0.34：bs 为 nil 表示帧包 item 正被周期性覆写冲掉，属瞬时状态，
-    // 绝不能当成「切组」去清空 clip.frames —— 那正是画面卡死的直接原因。
-    if (bs && ![bs isEqualToString:sDIRemoteBlobSig]) {
-        sDIRemoteBlobSig = [bs copy];
-        DIRemotePreloadFrames();
-        // 解码新组期间继续播上一组，不让动画出现空窗。
-        NSArray *fallback = sDIRemotePreloaded.count ? sDIRemotePreloaded : sDIRemoteLastGoodFrames;
-        for (DIFrameClip *c in [DIFrameClips() copy]) {
-            c.frames = fallback;
-            c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
-        }
-        DILog(@"remote frames blob changed, reload clips (fallback %lu frames)",
-              (unsigned long)fallback.count);
-    }
-    sDIDiscoverVisits = 0;
-    NSMutableArray *hosts = [NSMutableArray array];
-    for (UIWindow *w in [UIApplication sharedApplication].windows)
-        DICollectMRUHosts(w, 0, hosts);
-    for (UIView *h in hosts) DIRemoteAttach(h);
-    for (DIFrameClip *c in [DIFrameClips() copy]) {
-        UIView *host = c.animView.superview;
-        if (host && ![hosts containsObject:host]) DIRemoteAttach(host);
-    }
-    // 状态 item 被设备上的周期性复制冲掉后，立即用最近一次状态补回。
-    DIRemoteEnsureStatusItem();
-}
-
-static void DIRemoteSetup(void) {
-    [DIState shared];
-    sDIRemoteConfigRaw = [DIGeneralConfigString() copy];
-    DIRemoteReportLoaded();   // 证明 dylib 已注入且能写剪贴板，不依赖展开态
-    DIConsumeFrameSandboxToken();
-    DIRemotePreloadFrames();  // 0.0.27：先解码帧包，展开时零等待
-    int tok = 0;
-    notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
-        // 0.0.34：配置串被周期覆写冲掉时不要把它记成 nil，否则远端再也无法补回；
-        // 先补回 item 再 reload，保证面板新值落到远端 DIState。
-        NSString *cur = DIGeneralConfigString();
-        if (cur) sDIRemoteConfigRaw = [cur copy];
-        else DIRemoteEnsureConfigItem();
-        [[DIState shared] reload];
-        DIConsumeFrameSandboxToken();
-        // 0.0.28：通知到达时新组 blob 通常还没落地，由 tick 的 blob 签名检测
-        // 在新文件写完后自动重预热。0.0.34：不再清空已解码帧与 clip.frames，
-        // 否则新组解码前会出现空窗，看起来就是卡死。
-        for (DIFrameClip *c in [DIFrameClips() copy]) {
-            c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
-        }
-        DIRemoteTick();
-    });
-    // 0.0.27：1.0s → 0.2s，展开动画期间能立即发现 host 并叠层；
-    // 心跳仍保持 1s，SpringBoard 据此停用本地放大层。
-    NSTimer *t = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *x) {
-        DIRemoteTick();
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
-    NSTimer *hb = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) {
-        DIRemoteHeartbeat();
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:hb forMode:NSRunLoopCommonModes];
-}
-
-%group DIRemoteUI
-
-// 0.0.25：只 hook 灵动岛展开态的 MRUActivityNowPlayingView。
-// MRUNowPlayingArtworkView 在本机 iOS 16.2 根本不存在；MRUArtworkView 属于
-// 全屏/CoverSheet 的 365.5x365.5 大专辑图，hook 它会误伤别的窗口。
-%hook MRUActivityNowPlayingView
-- (void)layoutSubviews { %orig; DIRemoteAttach((id)self); }
-- (void)didMoveToWindow { %orig; DIRemoteAttach((id)self); }
-// 0.0.27：展开是 transform 动画，frame/bounds 可能都不变，补上层级与显隐变化，
-// 让展开结束瞬间立刻触发一次 attach，不必等 tick。
-- (void)didMoveToSuperview { %orig; DIRemoteAttach((id)self); }
-- (void)setFrame:(CGRect)f { %orig; DIRemoteAttach((id)self); }
-- (void)setBounds:(CGRect)b { %orig; DIRemoteAttach((id)self); }
-- (void)setHidden:(BOOL)h { %orig; DIRemoteAttach((id)self); }
-%end
-
-%end   // DIRemoteUI
-
 %ctor {
-    if (DIInRemoteUI()) {
-        %init(DIRemoteUI);
-        DIRemoteSetup();
-        DILog(@"loaded (MediaRemoteUI)");
-        return;
-    }
     %init(DISpringBoard);
     DILog(@"loaded");
     DIEnsureSharedDir();
-    // 预建逐帧目录，用户把 PNG 序列丢进去即可，设置里打开对应开关就生效。
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSInteger k = DIIslandCompact; k <= DIIslandExpanded; k++) {
-        NSString *d = DIFrameDirForKind((DIIslandKind)k);
-        [fm createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
-    }
+    // 预建紧凑岛逐帧目录，用户把 PNG 序列丢进子文件夹即可在设置里选组。
+    [[NSFileManager defaultManager] createDirectoryAtPath:DIFrameDir()
+                           withIntermediateDirectories:YES attributes:nil error:nil];
     [DIState shared];
     int token = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {
@@ -2233,16 +1530,8 @@ static void DIRemoteSetup(void) {
         [st reload];
         DIRefreshVisible();
         DIKeepAliveTick();
-        DIScheduleFrameRefresh();   // 0.0.28：紧凑岛微调滑块拖动后立即重排逐帧层
-        DIPublishFrameSandboxToken();
-        DIPublishFrameBlob();
-    });
-    // 远端心跳：MediaRemoteUI 每秒 post 一次，SpringBoard 据此认为「远端已接管」，
-    // 完全不依赖剪贴板（0.0.22 的状态 item 会被别的复制操作冲掉）。
-    int aliveTok = 0;
-    notify_register_dispatch([kDIRemoteAliveNotify UTF8String], &aliveTok,
-                             dispatch_get_main_queue(), ^(int state) {
-        sDIRemoteAliveUntil = [NSDate timeIntervalSinceReferenceDate] + 6.0;
+        DIScheduleFrameRefresh();   // 紧凑岛微调滑块拖动后立即重排逐帧层
+        DIEnsureGeneralConfig();
     });
 
     // 形态快速检测：展开岛 <-> 紧凑岛切换在 0.2s 内响应
@@ -2269,15 +1558,7 @@ static void DIRemoteSetup(void) {
         if (type.integerValue == AVAudioSessionInterruptionTypeEnded) DIKeepAliveTick();
     }];
 
-    // 0.0.24：删掉每 5 秒的剪贴板自愈 timer。设备上有进程周期性整体覆写
-    // generalPasteboard，补发 2.49MB 帧包很快又被冲掉，纯属空转；共享文件 +
-    // Darwin 心跳已是主通道，SbxToken 也签发成功，只在启动时同步一次即可。
-
-    // 给 MediaRemoteUI 进程准备帧素材通道（共享文件为主，剪贴板兜底）
+    // 启动时补一次配置剪贴板（设备上 generalPasteboard 会被周期性覆写）。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        DIPublishFrameSandboxToken();
-        DIPublishFrameBlob();
-        DIEnsureGeneralConfig();
-    });
+                   dispatch_get_main_queue(), ^{ DIEnsureGeneralConfig(); });
 }

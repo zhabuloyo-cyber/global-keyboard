@@ -14,10 +14,9 @@
 //
 //  配置字段： Enabled / DimAlpha / HideCurtain
 //            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
-//            / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
-//            / FrameSpeed{Compact,Expanded} / FrameGroup{Compact,Expanded}
-//            / Frame{Compact,Expand}{Scale,OffsetX,OffsetY}
-//  紧凑岛与展开岛各一套，专属字段缺失时 SpringBoard 回退到旧全局字段。
+//            / FrameEnabledCompact / FrameFPSCompact / FrameSpeedCompact
+//            / FrameGroupCompact / FrameCompact{Scale,OffsetX,OffsetY}
+//  逐帧图只作用于紧凑岛；专属字段缺失时 SpringBoard 回退到旧全局字段。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。
 //  每次选新素材都生成新的 Token，强制 SpringBoard 重建图片/播放器，避免旧内容残留。
 //  素材数据通过配置直接传递（不依赖跨进程文件路径），同时留存到 kDIMediaDir。
@@ -45,7 +44,7 @@ static inline NSString * DIPrefsCachePath(void) {
     return [dir stringByAppendingPathComponent:@"di_islandbg_cfg.json"];
 }
 
-// 0.0.23：共享配置文件（SpringBoard 与 MediaRemoteUI 注入进程同路径视图）。
+// 共享配置文件：设置面板写入后由 SpringBoard 同步，剪贴板被覆写时兜底。
 // 设置面板是沙盒 App，写这个路径可能被拒；失败无害，SpringBoard 收到通知后会自己同步。
 static inline NSString * DIPrefsSharedConfigPath(void) {
     return @"/var/mobile/Library/IslandBackground/shared/config.json";
@@ -108,9 +107,6 @@ static inline NSMutableDictionary * DIPrefsMutableConfig(void) {
     NSMutableDictionary *cfg = c ? [c mutableCopy] : [NSMutableDictionary dictionary];
     if (!cfg[@"Enabled"])   cfg[@"Enabled"] = @YES;
     if (!cfg[@"DimAlpha"])  cfg[@"DimAlpha"] = @0.25;
-    if (!cfg[@"FrameExpandedScale"])   cfg[@"FrameExpandedScale"] = @1.0;
-    if (!cfg[@"FrameExpandedOffsetX"]) cfg[@"FrameExpandedOffsetX"] = @0.0;
-    if (!cfg[@"FrameExpandedOffsetY"]) cfg[@"FrameExpandedOffsetY"] = @0.0;
     return cfg;
 }
 
