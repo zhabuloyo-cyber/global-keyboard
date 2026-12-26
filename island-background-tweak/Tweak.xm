@@ -1000,15 +1000,22 @@ static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
 // 每次调用都做一次「自愈」：打开文件夹等操作会让 SpringBoard 重建岛的内容层级、
 // 恢复封面的 alpha、后加视图盖住逐帧层，而容器本身不一定触发 layoutSubviews，
 // 于是原本只在布局回调里执行的复活逻辑永远不会被调用，逐帧图就一直消失。
+static DIIslandKind sDIFrameLastKind = (DIIslandKind)-1;
 static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     DIFrameClipReap();
+    // 0.0.26：形态刚切换时，clip.albumView / anim.frame 都属于上一种形态的坐标系。
+    // 展开态封面挂在 container 之外的兄弟分支（window x≈14），收起成紧凑岛
+    // （container x=152.33）后换算过来就是 x=-138.33 —— 实测逐帧层残留在这个位置，
+    // 即「展开岛返回紧凑岛后紧凑岛逐帧图错位」的根因。
+    BOOL kindChanged = (sDIFrameLastKind != cur);
+    sDIFrameLastKind = cur;
     // 远端 MediaRemoteUI 已接管展开态大封面时，SpringBoard 侧这层（0.0.19 的放大/偏移）
     // 只会叠出一个错位的方块，直接停用；远端没上报就继续保留旧逻辑兜底。
     if (cur == DIIslandExpanded && DIRemoteReportedAlive()) {
         UIView *a = [container viewWithTag:kDIFrameTag];
         DIFrameClip *c = a ? objc_getAssociatedObject(a, &kDIFrameClipKey) : nil;
-        if (c) { [c stop]; [c restoreAlbum]; }
-        if (a) a.hidden = YES;
+        if (c) { [c stop]; [c restoreAlbum]; c.albumView = nil; c.frames = nil; }
+        if (a) { a.hidden = YES; a.frame = DIFallbackAlbumFrame(container, cur); }
         return;
     }
     DIState *st = [DIState shared];
@@ -1025,10 +1032,26 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         healed = YES;
     }
     DIFrameClip *clip = anim ? objc_getAssociatedObject(anim, &kDIFrameClipKey) : nil;
+    // 形态切换：清空上一种形态留下的封面引用 / 帧序列 / 目录签名，并把逐帧层
+    // 立刻挪回本形态的兜底框，避免收起动画期间显示在上一种形态的坐标上。
+    if (kindChanged) {
+        if (clip) {
+            [clip stop];
+            [clip restoreAlbum];
+            clip.albumView = nil;
+            clip.frames = nil;
+            clip.dir = nil;
+            clip.signature = nil;
+        }
+        if (anim) anim.frame = DIFallbackAlbumFrame(container, cur);
+    }
     NSArray<NSDictionary *> *infos = enabled ? DIFindAlbumViews(container) : @[];
     NSDictionary *primary = nil;
     for (NSDictionary *info in infos) {   // 候选已过滤有效区域，取排序最前且不是右侧内容的
         CGRect ir = [info[@"r"] CGRectValue];
+        // 紧凑态只认完整落在 container 内的候选：展开态封面挂在 container 外的
+        // 兄弟分支，收起后换算过来是负 x，选它必然把逐帧层挪出岛外。
+        if (cur == DIIslandCompact && ![info[@"inside"] boolValue]) continue;
         if (ir.origin.x > container.bounds.size.width * 0.75) continue;
         primary = info;
         break;
@@ -1036,24 +1059,32 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     UIView *album = primary[@"v"];
     CGRect r = primary ? [primary[@"r"] CGRectValue] : CGRectZero;
     // 展开动画期间系统可能暂时把封面移出层级；沿用上一次的封面，避免逐帧图闪没。
+    // 0.0.26：只在同一形态内沿用，且紧凑态要求换算后仍在岛内。
     if (!album && clip && clip.albumView && clip.albumView.superview &&
         clip.albumView.bounds.size.width > 4 && ![clip.albumView isHidden]) {
-        album = clip.albumView;
-        r = [album convertRect:album.bounds toView:container];
+        UIView *prev = clip.albumView;
+        CGRect pr = [prev convertRect:prev.bounds toView:container];
+        CGFloat cw0 = container.bounds.size.width, ch0 = container.bounds.size.height;
+        BOOL prevInside = (pr.origin.x >= -2 && pr.origin.y >= -2 &&
+                           pr.origin.x + pr.size.width <= cw0 + 2 &&
+                           pr.origin.y + pr.size.height <= ch0 + 2);
+        if (cur != DIIslandCompact || prevInside) { album = prev; r = pr; }
     }
     // 展开岛里可能有多个封面（小 portal + 大 artwork），全部隐藏，避免漏掉一个。
     NSMutableArray<UIView *> *hideViews = [NSMutableArray array];
     for (NSDictionary *info in infos) {
         if (hideViews.count >= 8) break;
         if (![info[@"hide"] boolValue]) continue;
+        if (cur == DIIslandCompact && ![info[@"inside"] boolValue]) continue;
         UIView *v = info[@"v"];
         if (v && ![hideViews containsObject:v]) [hideViews addObject:v];
     }
     if (primary && album && ![hideViews containsObject:album]) [hideViews addObject:album];
 
     if (!enabled) {
-        if (clip) { [clip stop]; [clip restoreAlbum]; }
-        if (anim) anim.hidden = YES;   // 保留视图，避免反复创建
+        if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
+        // 保留视图但把坐标复位，下次打开紧凑逐帧时不会从上一种形态的位置冒出来。
+        if (anim) { anim.hidden = YES; anim.frame = DIFallbackAlbumFrame(container, cur); }
         return;
     }
 
@@ -1088,10 +1119,15 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 旧版用严格 inside 判定把展开态封面否掉、退回左侧兜底，正是错位来源。
     BOOL valid = (r.size.width >= 6 && r.size.height >= 6 &&
                   isfinite(r.origin.x) && isfinite(r.origin.y));
-    if (!valid) r = DIFallbackAlbumFrame(container, cur);
     BOOL inside = (valid && r.origin.x >= -2 && r.origin.y >= -2 &&
                    r.origin.x + r.size.width <= container.bounds.size.width + 2 &&
                    r.origin.y + r.size.height <= container.bounds.size.height + 2);
+    // 0.0.26：紧凑态真封面由 MediaRemoteUI 跨进程渲染，SpringBoard 侧拿不到坐标，
+    // 任何落在岛外的换算结果都只会造成错位，一律退回岛左侧兜底框。
+    if (!valid || (cur == DIIslandCompact && !inside)) {
+        r = DIFallbackAlbumFrame(container, cur);
+        inside = NO;
+    }
     // 展开岛实测（container 407x196）：UIView 层级里只有 26x22 的紧凑态小 portal，
     // 三个 _SAUIProvidedViewContainerView 都被系统设成 alpha=0，展开态封面由
     // _UIScenePresentationView → _UIContextLayerHostView 的 CALayerHost 整块跨进程渲染，
@@ -1653,9 +1689,15 @@ static void DIRemoteAttach(UIView *host) {
     // accessory/父视图层级与 transform 都自动处理，anim 仍挂在 host 上。
     CGRect src = content ? [content convertRect:content.bounds toView:host] : CGRectZero;
     BOOL big = (src.size.width >= kDIRemoteMinSide && src.size.height >= kDIRemoteMinSide);
-    if (!on || !content || !big || host.hidden || host.alpha < 0.01) {
-        if (clip) { [clip stop]; [clip restoreAlbum]; }
-        if (anim) anim.hidden = YES;
+    // 0.0.26：收起成紧凑岛后，展开态 window 会隐藏/缩回小尺寸。若不判可见性，
+    // 远端这层会继续播帧、继续把 MRUActivityArtworkView 的 alpha 压成 0，
+    // 紧凑岛封面被误隐藏，看起来就像逐帧层错位/残留。
+    UIWindow *w = host.window;
+    BOOL visible = w && !w.hidden && w.alpha > 0.01 &&
+                   w.bounds.size.width >= DIExpandedMinWidth();
+    if (!on || !content || !big || !visible || host.hidden || host.alpha < 0.01) {
+        if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
+        if (anim) { anim.hidden = YES; anim.frame = CGRectZero; }
         return;
     }
     // 以真实封面中心为锚、边长锁在 [min,max] 的方块。展开动画把 artworkView
