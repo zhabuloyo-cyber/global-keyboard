@@ -99,6 +99,23 @@ static inline BOOL GKIsCapSplit(UIView *v) {
     }
     return NO;
 }
+@interface GKVideoBG : NSObject
+@property (nonatomic, strong) AVPlayer *player;
+@property (nonatomic, strong) AVPlayerLayer *playerLayer;
+@property (nonatomic, weak) UIKBKeyplaneView *attachedPlane;
+@property (nonatomic, assign) BOOL loading;
+@property (nonatomic, copy) NSString *videoPath;
+@property (nonatomic, copy) NSString *currentVideoB64;   // 当前使用的视频源标识
+@property (nonatomic, assign) BOOL videoReady;              // 视频已解码写入沙盒 tmp
++ (instancetype)shared;
+- (void)setupOnPlane:(UIKBKeyplaneView *)plane;
+- (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
+- (void)detach;             // 总开关关闭：移除视频层
+- (void)pause;              // 键盘收起：暂停解码
+- (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到键盘容器
+- (void)syncHostFrame:(UIKBKeyplaneView *)plane;  // 定时器里校正视频层 frame
+@end
+
 static inline void GKCloakPlane(UIKBKeyplaneView *plane);   // 前向声明
 
 static dispatch_source_t gkCloakTimer = nil;
@@ -139,22 +156,7 @@ static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
 
 #pragma mark - 视频背景管理器
 
-@interface GKVideoBG : NSObject
-@property (nonatomic, strong) AVPlayer *player;
-@property (nonatomic, strong) AVPlayerLayer *playerLayer;
-@property (nonatomic, weak) UIKBKeyplaneView *attachedPlane;
-@property (nonatomic, assign) BOOL loading;
-@property (nonatomic, copy) NSString *videoPath;
-@property (nonatomic, copy) NSString *currentVideoB64;   // 当前使用的视频源标识
-@property (nonatomic, assign) BOOL videoReady;              // 视频已解码写入沙盒 tmp
-+ (instancetype)shared;
-- (void)setupOnPlane:(UIKBKeyplaneView *)plane;
-- (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
-- (void)detach;             // 总开关关闭：移除视频层
-- (void)pause;              // 键盘收起：暂停解码
-- (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到键盘容器
-- (void)syncHostFrame:(UIKBKeyplaneView *)plane;  // 定时器里校正视频层 frame
-@end
+
 
 static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
                              CFStringRef name, const void *object, CFDictionaryRef userInfo) {
