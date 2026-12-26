@@ -1750,18 +1750,14 @@ static NSString *sDIRemoteBlobSig = nil;
 // 0.0.30：MediaRemoteUI 空闲时会被系统挂起，Darwin 通知常常丢失，
 // 面板里改的展开岛参数（缩放/偏移/速度）在远端 DIState 里一直是旧值。
 // tick 唤醒时比对剪贴板配置签名，变化就 reload，保证展开瞬间参数已生效。
-static NSString *sDIRemoteConfigSig = nil;
-static NSString * DIRemoteConfigSig(NSString *raw) {
-    if (!raw) return nil;
-    return [NSString stringWithFormat:@"%lu_%lu", (unsigned long)raw.length,
-            (unsigned long)[raw hash]];
-}
+static NSString *sDIRemoteConfigRaw = nil;
 static void DIRemoteCheckConfig(void) {
     NSString *raw = DIGeneralConfigString();
-    NSString *sig = DIRemoteConfigSig(raw);
-    if (!sig) return;                       // 剪贴板被周期覆写时保持上次配置
-    if (sDIRemoteConfigSig && [sig isEqualToString:sDIRemoteConfigSig]) return;
-    sDIRemoteConfigSig = [sig copy];
+    if (!raw) return;                       // 剪贴板被周期覆写时保持上次配置
+    // NSString 的 hash 对长字符串只采样部分字符，1.5 -> 1.2 这类等长改动会漏检，
+    // 必须整串比较，否则面板拖动后远端 DIState 一直是旧值。
+    if (sDIRemoteConfigRaw && [raw isEqualToString:sDIRemoteConfigRaw]) return;
+    sDIRemoteConfigRaw = [raw copy];
     [[DIState shared] reload];
     DILog(@"remote config changed, DIState reloaded (%lu bytes)", (unsigned long)raw.length);
 }
@@ -1886,7 +1882,11 @@ static void DIRemoteAttach(UIView *host) {
                                  r.origin.y + r.size.height / 2.0f);
         CGRect t = CGRectMake(c2.x - w / 2.0f + st.frameExpandOffsetX,
                               c2.y - h / 2.0f + st.frameExpandOffsetY, w, h);
-        CGFloat cw = host.bounds.size.width, ch = host.bounds.size.height;
+        // 展开/收起动画期间 host.bounds 会短暂缩到 214x56，直接按它夹回会把
+        // 逐帧层挤到负坐标（0.0.26 修过的错位）。用展开岛最小尺寸做下限，
+        // 过渡态也按稳定参考框夹，完全展开后才用真实 bounds。
+        CGFloat cw = MAX(DIExpandedMinWidth(), host.bounds.size.width);
+        CGFloat ch = MAX(140.0f, host.bounds.size.height);
         if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
         if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
         r = t;
@@ -2000,14 +2000,14 @@ static void DIRemoteTick(void) {
 
 static void DIRemoteSetup(void) {
     [DIState shared];
-    sDIRemoteConfigSig = [DIRemoteConfigSig(DIGeneralConfigString()) copy];
+    sDIRemoteConfigRaw = [DIGeneralConfigString() copy];
     DIRemoteReportLoaded();   // 证明 dylib 已注入且能写剪贴板，不依赖展开态
     DIConsumeFrameSandboxToken();
     DIRemotePreloadFrames();  // 0.0.27：先解码帧包，展开时零等待
     int tok = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
         [[DIState shared] reload];
-        sDIRemoteConfigSig = [DIRemoteConfigSig(DIGeneralConfigString()) copy];
+        sDIRemoteConfigRaw = [DIGeneralConfigString() copy];
         DIConsumeFrameSandboxToken();
         // 0.0.28：通知到达时新组 blob 通常还没落地，这里只作废缓存与 clip，
         // 由 tick 的 blob 签名检测在新文件写完后自动重预热，避免预热到旧组帧。
