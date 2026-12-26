@@ -56,6 +56,26 @@ static inline NSDictionary * GKPrefsReadConfig(void) {
     return nil;
 }
 
+// ===== 进程内配置缓存 =====
+// 【性能关键】原实现每次读取都访问 UIPasteboard（跨进程 IPC）+ JSON 解析 + 磁盘 IO。
+// hook 回调（layoutSubviews / setState:forKey:）频率极高，等于每敲一个键都读剪贴板，
+// 会造成明显输入卡顿。改为进程内缓存一次，仅在配置变更通知 / 写入时失效。
+static NSDictionary *_gkCfgCache = nil;
+static BOOL _gkCfgLoaded = NO;
+
+static inline NSDictionary * GKPrefsCachedConfig(void) {
+    if (!_gkCfgLoaded) {
+        _gkCfgCache = GKPrefsReadConfig();
+        _gkCfgLoaded = YES;
+    }
+    return _gkCfgCache;
+}
+
+static inline void GKPrefsInvalidateConfig(void) {
+    _gkCfgCache = nil;
+    _gkCfgLoaded = NO;
+}
+
 // 写配置（设置面板调用）
 static inline void GKPrefsWriteConfig(BOOL enabled, NSString *videoB64, NSString *videoName) {
     NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
@@ -65,11 +85,12 @@ static inline void GKPrefsWriteConfig(BOOL enabled, NSString *videoB64, NSString
     NSData *json = [NSJSONSerialization dataWithJSONObject:cfg options:0 error:nil];
     NSString *jsonStr = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     [UIPasteboard generalPasteboard].string = [kGKPrefix stringByAppendingString:jsonStr];
+    GKPrefsInvalidateConfig();
 }
 
 // 总开关（默认开）
 static inline BOOL GKPrefsReadEnabled(void) {
-    NSDictionary *cfg = GKPrefsReadConfig();
+    NSDictionary *cfg = GKPrefsCachedConfig();
     if (!cfg) return YES;
     id v = cfg[kGKKeyEnabled];
     return v ? [v boolValue] : YES;
@@ -77,11 +98,11 @@ static inline BOOL GKPrefsReadEnabled(void) {
 
 // 自定义视频 base64
 static inline NSString * GKPrefsReadVideoB64(void) {
-    NSString *s = GKPrefsReadConfig()[kGKKeyVideoB64];
+    NSString *s = GKPrefsCachedConfig()[kGKKeyVideoB64];
     return (s.length > 1000) ? s : nil;
 }
 
 // 自定义视频名
 static inline NSString * GKPrefsReadVideoName(void) {
-    return GKPrefsReadConfig()[kGKKeyVideoName];
+    return GKPrefsCachedConfig()[kGKKeyVideoName];
 }

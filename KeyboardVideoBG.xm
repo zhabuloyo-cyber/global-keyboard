@@ -36,15 +36,18 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, copy) NSString *videoPath;
 @property (nonatomic, copy) NSString *currentVideoB64;   // 当前使用的视频源标识
+@property (nonatomic, assign) BOOL videoReady;              // 视频已解码写入沙盒 tmp
 + (instancetype)shared;
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane;
 - (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
 - (void)detach;             // 总开关关闭：移除视频层
+- (void)pause;              // 键盘收起：暂停解码
 @end
 
 static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
                              CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        GKPrefsInvalidateConfig();
         [[GKVideoBG shared] refreshFromPrefs];
     });
 }
@@ -88,6 +91,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
         (unsigned long)source.length, [source substringToIndex:MIN(200, source.length)]];
     if ([fingerprint isEqualToString:self.currentVideoB64]) return;  // 源没变
     self.currentVideoB64 = fingerprint;
+    self.videoReady = NO;   // 换源期间先标记未就绪，避免用旧标志读到新路径
 
     NSString *tmp = NSTemporaryDirectory();
     NSString *fname = hasCustom ? kGKCustomVideoFile : @"gk_background_video.mp4";
@@ -105,7 +109,8 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     [fm removeItemAtPath:path error:nil];
     NSError *err = nil;
     BOOL ok = [decoded writeToFile:path options:NSDataWritingAtomic error:&err];
-    NSLog(@"%@ write ok=%d err=%@", kVideoLog, ok, err);
+    self.videoReady = (ok && decoded.length > 0);
+    NSLog(@"%@ write ok=%d ready=%d err=%@", kVideoLog, ok, self.videoReady, err);
 }
 
 // 设置改动后：重新选源并重建播放器
@@ -130,6 +135,11 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     }
 }
 
+// 键盘收起：暂停播放，停止后台解码（layer 保留，键盘再出现时恢复）
+- (void)pause {
+    [self.player pause];
+}
+
 // 总开关关闭：暂停并移除视频层
 - (void)detach {
     [self.player pause];
@@ -141,28 +151,26 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane {
     if (!plane) return;
-    // 总开关
+    // 【性能关键】最轻量的早退放最前面：已挂载就不再读配置、不碰磁盘、不查 bounds。
+    // 原实现每次 layoutSubviews / 按键都会走 GKPrefsReadEnabled()（读剪贴板 + JSON + 磁盘），
+    // 造成输入卡顿；缓存 + 早退后这些高频调用只剩一次指针比较。
+    if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
+        if (self.player && self.player.rate == 0) [self.player play];  // 键盘重新出现时恢复
+        return;
+    }
     if (!GKPrefsReadEnabled()) {
         [self detach];
         return;
     }
-
-    if (self.playerLayer && self.playerLayer.superlayer == plane.layer &&
-        self.player && self.player.rate > 0) {
-        return;  // 已挂在这个面板且在播
-    }
     if (self.loading) return;
     if (plane.bounds.size.width < 100 || plane.bounds.size.height < 80) return;
-    if (!self.videoPath || ![[NSFileManager defaultManager] fileExistsAtPath:self.videoPath]) {
-        NSLog(@"%@ video missing, reselect", kVideoLog);
-        [self selectVideoSource];
-        return;
-    }
+    if (!self.videoReady || !self.videoPath) return;  // 预热未完成，下次布局再试，绝不阻塞当前帧
 
     self.loading = YES;
+    NSString *path = self.videoPath;
     NSLog(@"%@ found plane %@, attaching video", kVideoLog, NSStringFromCGRect(plane.frame));
 
-    NSURL *url = [NSURL fileURLWithPath:self.videoPath];
+    NSURL *url = [NSURL fileURLWithPath:path];
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
     AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
     player.volume = 0.0;
@@ -215,38 +223,32 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 
 %hook UIKBKeyplaneView
 
-// 键盘视图进入 window —— 最早能拿到有效 bounds 的时机，立即挂视频
+// 键盘视图进入 window —— 最早能拿到有效 bounds 的时机
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
         [[GKVideoBG shared] setupOnPlane:self];
+    } else {
+        [[GKVideoBG shared] pause];   // 键盘收起即停止解码
     }
 }
 
-// 布局完成兜底：bounds 从 0 变成真实尺寸后必定触发
+// 布局完成兜底：bounds 从 0 变成真实尺寸后触发一次即可
 - (void)layoutSubviews {
     %orig;
     [[GKVideoBG shared] setupOnPlane:self];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [[GKVideoBG shared] setupOnPlane:self];
-    });
 }
-
-// 按键兜底（保留，实测 state==2 为按下）
-- (void)setState:(int)state forKey:(id)key {
-    %orig;
-    if (state == 2) {
-        [[GKVideoBG shared] setupOnPlane:self];
-    }
-}
+// 移除 setState:forKey: 按键兜底 hook：实测按键按下会高频触发（793 次），
+// 每次都走一遍配置读取是输入卡顿的主因，didMoveToWindow + layoutSubviews 已足够覆盖。
 
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background, lazy init)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
-    // 若在此处 [GKVideoBG shared]，所有 App / SpringBoard 启动即解码 2MB base64
-    // 视频并写入各自沙盒 tmp，造成无谓的启动开销与磁盘占用。
-    // 改为首次真正出现键盘面板（setupOnPlane:）时才初始化并注册通知监听。
+    // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
+    // 主线程 hook 只做轻量早退 / 创建 AVPlayerLayer；键盘收起时暂停播放。
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [[GKVideoBG shared] selectVideoSource];
+    });
 }
