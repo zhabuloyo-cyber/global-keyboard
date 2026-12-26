@@ -244,6 +244,9 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background, prefs-aware)", kVideoLog);
-    [GKVideoBG shared];  // 提前初始化，注册通知监听
+    NSLog(@"%@ loaded (global keyboard background, lazy init)", kVideoLog);
+    // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
+    // 若在此处 [GKVideoBG shared]，所有 App / SpringBoard 启动即解码 2MB base64
+    // 视频并写入各自沙盒 tmp，造成无谓的启动开销与磁盘占用。
+    // 改为首次真正出现键盘面板（setupOnPlane:）时才初始化并注册通知监听。
 }
