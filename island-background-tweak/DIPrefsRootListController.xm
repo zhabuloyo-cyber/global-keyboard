@@ -15,8 +15,6 @@
 #import "DIMediaPreviewController.h"
 #include <math.h>
 
-@class DISubListController;
-
 #pragma mark - 图一样式的滑块：标题 + 数值 + ± 步进 + 蓝色滑条
 
 // 标准 PSSliderCell 只有一条滑条；这里按参考图重画：
@@ -406,7 +404,7 @@ static UIImage * DIRowIcon(NSString *name) {
 
 // 图二顶部：图标 + 标题 + 副标题 + 落款，位于卡片之外。
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    if (section != 0 || [self isKindOfClass:[DISubListController class]])
+    if (section != 0 || [self isKindOfClass:NSClassFromString(@"DISubListController")])
         return [super tableView:tableView viewForHeaderInSection:section];
     CGFloat w = tableView.bounds.size.width;
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0f)];
@@ -444,7 +442,7 @@ static UIImage * DIRowIcon(NSString *name) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (section == 0 && ![self isKindOfClass:[DISubListController class]]) return 142.0f;
+    if (section == 0 && ![self isKindOfClass:NSClassFromString(@"DISubListController")]) return 142.0f;
     return UITableViewAutomaticDimension;
 }
 
