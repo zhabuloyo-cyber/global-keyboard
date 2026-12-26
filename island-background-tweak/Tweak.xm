@@ -1747,6 +1747,24 @@ static NSString * DIFrameBlobSignature(void) {
 static NSArray<UIImage *> *sDIRemotePreloaded = nil;
 static NSUInteger sDIRemotePreloadedLen = 0;
 static NSString *sDIRemoteBlobSig = nil;
+// 0.0.30：MediaRemoteUI 空闲时会被系统挂起，Darwin 通知常常丢失，
+// 面板里改的展开岛参数（缩放/偏移/速度）在远端 DIState 里一直是旧值。
+// tick 唤醒时比对剪贴板配置签名，变化就 reload，保证展开瞬间参数已生效。
+static NSString *sDIRemoteConfigSig = nil;
+static NSString * DIRemoteConfigSig(NSString *raw) {
+    if (!raw) return nil;
+    return [NSString stringWithFormat:@"%lu_%lu", (unsigned long)raw.length,
+            (unsigned long)[raw hash]];
+}
+static void DIRemoteCheckConfig(void) {
+    NSString *raw = DIGeneralConfigString();
+    NSString *sig = DIRemoteConfigSig(raw);
+    if (!sig) return;                       // 剪贴板被周期覆写时保持上次配置
+    if (sDIRemoteConfigSig && [sig isEqualToString:sDIRemoteConfigSig]) return;
+    sDIRemoteConfigSig = [sig copy];
+    [[DIState shared] reload];
+    DILog(@"remote config changed, DIState reloaded (%lu bytes)", (unsigned long)raw.length);
+}
 static void DIRemoteTick(void);
 static void DIRemotePreloadFrames(void) {
     NSData *blob = DIRemoteBlobData();
@@ -1952,6 +1970,7 @@ static void DICollectMRUHosts(UIView *v, NSInteger depth, NSMutableArray *out) {
     for (UIView *s in v.subviews) DICollectMRUHosts(s, depth + 1, out);
 }
 static void DIRemoteTick(void) {
+    DIRemoteCheckConfig();   // 0.0.30：唤醒时补一次配置同步（通知可能被挂起吞掉）
     DIFrameClipReap();
     // 0.0.28：SpringBoard 异步重打包完成后才落地新组 blob，这里主动检测并
     // 强制所有 clip 丢弃旧帧序列，下一轮 attach 立即按新组重载。
@@ -1981,12 +2000,14 @@ static void DIRemoteTick(void) {
 
 static void DIRemoteSetup(void) {
     [DIState shared];
+    sDIRemoteConfigSig = [DIRemoteConfigSig(DIGeneralConfigString()) copy];
     DIRemoteReportLoaded();   // 证明 dylib 已注入且能写剪贴板，不依赖展开态
     DIConsumeFrameSandboxToken();
     DIRemotePreloadFrames();  // 0.0.27：先解码帧包，展开时零等待
     int tok = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
         [[DIState shared] reload];
+        sDIRemoteConfigSig = [DIRemoteConfigSig(DIGeneralConfigString()) copy];
         DIConsumeFrameSandboxToken();
         // 0.0.28：通知到达时新组 blob 通常还没落地，这里只作废缓存与 clip，
         // 由 tick 的 blob 签名检测在新文件写完后自动重预热，避免预热到旧组帧。
