@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <dispatch/dispatch.h>
 #import "GKVideoData.h"
 #import "GKPrefs.h"
 
@@ -36,7 +37,7 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @interface UIKBSplitImageView : UIView
 @end
 
-// ===== v0.0.9 隐藏所有键帽底块（实机逐层截图对比验证）=====
+// ===== v0.0.10 隐藏所有键帽底块（实机逐层截图对比验证）=====
 // 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
 // 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
 // 用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色/浅色像素」逐层定位：
@@ -50,7 +51,10 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 //     L2 —— 字母 glyph（保留）
 // 组合 j1 + 各键 L0 + L1：白色像素 -> 0，图标与字母完整浮在视频背景上。
 // 只改 layer.opacity，不动 hidden、不调用任何系统 hideKeyCaps:/hideKeyCap:。
-// 系统会在切 keyplane 时重建层/复位 opacity，故 split view 自身也加 hook 兜底。
+// 系统会在切 keyplane 时重建层/复位 opacity；更麻烦的是键盘弹出后 UI 静止时
+// 没有任何回调可挂（0.0.9 实测：手动 layoutIfNeeded 一触发 split1 立刻归 0，
+// 但静止状态下三次采样永远是 1）。故键盘存在期间挂一个 0.25s 主线程定时器兜底，
+// 每次只遍历约 8 个 subview + 几次浮点比较，成本可忽略；键盘收起即取消。
 static inline Class GKSplitCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIKBSplitImageView"); return c;
 }
@@ -78,6 +82,27 @@ static inline BOOL GKIsCapSplit(UIView *v) {
     }
     return NO;
 }
+static inline void GKCloakPlane(UIKBKeyplaneView *plane);   // 前向声明
+
+static dispatch_source_t gkCloakTimer = nil;
+static inline void GKStopCloakTimer(void) {
+    if (gkCloakTimer) { dispatch_source_cancel(gkCloakTimer); gkCloakTimer = nil; }
+}
+static inline void GKStartCloakTimer(UIKBKeyplaneView *plane) {
+    if (gkCloakTimer) return;                 // 键盘存在期间只保留一个
+    UIKBKeyplaneView *heldPlane = plane;   // timer 期间持有，键盘收起取消后释放
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    gkCloakTimer = t;
+    // 首次立即执行，之后每 0.25s（leeway 0.05s）
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0),
+                              (uint64_t)(0.25 * NSEC_PER_SEC), (uint64_t)(0.05 * NSEC_PER_SEC));
+    dispatch_source_set_event_handler(t, ^{
+        if (!heldPlane.window) { GKStopCloakTimer(); return; }
+        GKCloakPlane(heldPlane);
+    });
+    dispatch_resume(t);
+}
+
 // 在 keyplane 上下文里按结构定位，避免误伤绘制字母的 split2
 static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
     NSUInteger visibleSplit = 0;
@@ -306,8 +331,10 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     if (self.window) {
         [[GKVideoBG shared] setupOnPlane:self];
         GKCloakPlane(self);
+        GKStartCloakTimer(self);       // UI 静止时也能持续保底
     } else {
         [[GKVideoBG shared] pause];   // 键盘收起即停止解码
+        GKStopCloakTimer();
     }
 }
 
@@ -352,7 +379,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + keycap cloak v0.0.9, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background + keycap cloak v0.0.10, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
