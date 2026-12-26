@@ -512,20 +512,44 @@ static UIImage * DIRowIcon(NSString *name) {
 
 #pragma mark - 开关 / 滑块
 
-// PSSwitchCell、PSSliderCell 的变化：CFPreferences 由 super 写（仅用于面板回显），
+// 需要跨进程同步到 SpringBoard 的配置键（写入与回显共用同一份白名单）。
+static BOOL DIConfigKey(NSString *key) {
+    static NSSet *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s = [NSSet setWithArray:@[@"Enabled", @"DimAlpha", @"HideCurtain",
+            @"FrameEnabledCompact", @"FrameRightEnabled",
+            @"FrameGroupCompact", @"FrameGroupRight",
+            @"FrameFPSCompact", @"FrameSpeedCompact",
+            @"FrameCompactScale", @"FrameCompactOffsetX", @"FrameCompactOffsetY",
+            @"FrameRightScale", @"FrameRightOffsetX", @"FrameRightOffsetY"]];
+    });
+    return key ? [s containsObject:key] : NO;
+}
+
+// 0.0.43：修复「开关返回后会关闭」。
+// 实测 iOS 16 的 Preferences 进程里 CFPreferencesCopyAppValue 对本插件所有 key
+// 都返回 NULL（plist 没配 defaults 域，super 写的 kCFPreferencesCurrentApplication
+// = com.apple.Preferences 并未落盘）。于是 PSSwitchCell 进子页再返回 / 退出设置
+// 再进来时只能读 plist 的 default，表现为开关自己变回关闭，而共享配置里功能还开着。
+// 这里让白名单键的回显统一走 DIPrefsReadConfig（与 SpringBoard 实际生效值同源），
+// 滑块自定义 cell 早已这么读，开关与滑块从此一致。
+- (id)readPreferenceValue:(PSSpecifier *)specifier {
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (DIConfigKey(key)) {
+        id v = DIPrefsReadConfig()[key];
+        if (v) return v;
+        return [specifier propertyForKey:@"default"];
+    }
+    return [super readPreferenceValue:specifier];
+}
+
+// PSSwitchCell、PSSliderCell 的变化：CFPreferences 由 super 写（仅用于面板动画），
 // 真实配置同步写剪贴板并通知 SpringBoard。
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     NSString *key = [specifier propertyForKey:@"key"];
-    if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
-        [key isEqualToString:@"HideCurtain"] ||
-        [key isEqualToString:@"FrameEnabledCompact"] ||
-        [key isEqualToString:@"FrameRightEnabled"] ||
-        [key isEqualToString:@"FrameGroupCompact"] || [key isEqualToString:@"FrameGroupRight"] ||
-        [key isEqualToString:@"FrameFPSCompact"] ||
-        [key isEqualToString:@"FrameSpeedCompact"] ||
-        [key isEqualToString:@"FrameCompactScale"] || [key isEqualToString:@"FrameCompactOffsetX"] ||
-        [key isEqualToString:@"FrameCompactOffsetY"]) {
+    if (DIConfigKey(key)) {
         NSMutableDictionary *cfg = DIPrefsMutableConfig();
         cfg[key] = value;
         DIPrefsWriteConfig(cfg);

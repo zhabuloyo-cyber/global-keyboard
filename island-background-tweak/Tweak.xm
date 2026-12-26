@@ -21,7 +21,8 @@
 //               / FrameRightEnabled (紧凑岛右侧音频波形也用逐帧图)
 //               / FrameGroupCompact (左侧封面组) / FrameGroupRight (右侧音频组，空则跟随左侧)
 //               / FrameSpeed{Compact,Expanded} (速度倍率，实际 fps = 帧率 × 倍率)
-//               / Frame{Compact,Expand}{Scale,OffsetX,OffsetY} (逐帧图层位置微调)
+//               / FrameCompact{Scale,OffsetX,OffsetY} (左侧封面逐帧层位置微调)
+//               / FrameRight{Scale,OffsetX,OffsetY} (右侧音频逐帧层位置微调，与左侧独立)
 //  逐帧专辑图：frames/紧凑岛/<组名>/，每个子文件夹是一组 PNG 序列，按文件名循环播放；
 //  左右两层各挂一个 DIFrameClip，可分别选组；未选组时都用第一组。
 //  运行时定位 SBSystemApertureSceneElementAccessoryPortalView 并在其上叠加动画层代替封面。
@@ -230,6 +231,10 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) CGFloat frameCompactScale;
 @property (nonatomic) CGFloat frameCompactOffsetX;
 @property (nonatomic) CGFloat frameCompactOffsetY;
+// 0.0.43：右侧音频逐帧层独立的位置微调，不再与左侧共用三滑块。
+@property (nonatomic) CGFloat frameRightScale;
+@property (nonatomic) CGFloat frameRightOffsetX;
+@property (nonatomic) CGFloat frameRightOffsetY;
 @property (nonatomic, strong) DIIslandConfig *compact;
 @property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
@@ -422,6 +427,13 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameCompactOffsetX = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
     v = DIConfigValue(cfg, file, @"FrameCompactOffsetY");
     self.frameCompactOffsetY = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
+    // 0.0.43：右侧三个滑块独立生效，缺省 1.0 / 0 / 0（升级后视觉不变）。
+    v = DIConfigValue(cfg, file, @"FrameRightScale");
+    self.frameRightScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
+    v = DIConfigValue(cfg, file, @"FrameRightOffsetX");
+    self.frameRightOffsetX = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
+    v = DIConfigValue(cfg, file, @"FrameRightOffsetY");
+    self.frameRightOffsetY = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
 
     // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
     NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
@@ -526,8 +538,9 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
           (long)DIEffectiveFPS(self.frameFPSCompact, self.frameSpeedCompact), self.frameSpeedCompact,
           self.frameGroupCompact ?: @"(auto)",
           (self.frameGroupRight.length ? self.frameGroupRight : @"(follow left)"));
-    DILog(@"frame adjust compact[k=%.2f x=%.1f y=%.1f]",
-          self.frameCompactScale, self.frameCompactOffsetX, self.frameCompactOffsetY);
+    DILog(@"frame adjust left[k=%.2f x=%.1f y=%.1f] right[k=%.2f x=%.1f y=%.1f]",
+          self.frameCompactScale, self.frameCompactOffsetX, self.frameCompactOffsetY,
+          self.frameRightScale, self.frameRightOffsetX, self.frameRightOffsetY);
 }
 
 // 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
@@ -1366,14 +1379,15 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
                     rr.origin.x + rr.size.width <= container.bounds.size.width + 2 &&
                     rr.origin.y + rr.size.height <= container.bounds.size.height + 2);
         if (!rv || (cur == DIIslandCompact && !rin)) rr = DIFallbackRightFrame(container, cur);
-        // 与左侧共用三滑块：以右侧波形中心为锚缩放后平移，再严格夹回 container.bounds。
+        // 0.0.43：右侧专用三滑块（FrameRightScale / OffsetX / OffsetY），
+        // 以右侧波形中心为锚缩放后平移，再严格夹回 container.bounds。
         CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
-        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameCompactScale));
+        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameRightScale));
         CGPoint ctr = CGPointMake(rr.origin.x + rr.size.width / 2.0f,
                                   rr.origin.y + rr.size.height / 2.0f);
         CGFloat rw = MIN(rr.size.width * k, cw), rh = MIN(rr.size.height * k, ch);
-        CGRect rt = CGRectMake(ctr.x - rw / 2.0f + st.frameCompactOffsetX,
-                               ctr.y - rh / 2.0f + st.frameCompactOffsetY, rw, rh);
+        CGRect rt = CGRectMake(ctr.x - rw / 2.0f + st.frameRightOffsetX,
+                               ctr.y - rh / 2.0f + st.frameRightOffsetY, rw, rh);
         rt.origin.x = MIN(MAX(rt.origin.x, 0), cw - rt.size.width);
         rt.origin.y = MIN(MAX(rt.origin.y, 0), ch - rt.size.height);
         animRight.frame = rt;

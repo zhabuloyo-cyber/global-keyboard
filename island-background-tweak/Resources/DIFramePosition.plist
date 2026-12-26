@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>逐帧图位置</string>
+			<string>左侧（专辑封面）逐帧图位置</string>
 			<key>footerText</key>
-			<string>以专辑封面中心为锚微调，超出岛范围会自动夹回岛内，不会跑到灵动岛外。</string>
+			<string>以专辑封面中心为锚微调，超出岛范围会自动夹回岛内，不会跑到灵动岛外。下面三项只作用于左侧封面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -73,6 +73,86 @@
 			<string>FrameCompactOffsetY</string>
 			<key>label</key>
 			<string>逐帧图垂直移动</string>
+			<key>min</key>
+			<real>-80.0</real>
+			<key>max</key>
+			<real>80.0</real>
+			<key>default</key>
+			<real>0.0</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>1.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>右侧（音频）逐帧图位置</string>
+			<key>footerText</key>
+			<string>与左侧完全独立：以右侧音频波形中心为锚微调，同样自动夹回岛内。需先开启「右侧音频也用逐帧图」。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>缩放右侧逐帧图，0.5–2.0 倍，默认 1.00（与系统音频波形同尺寸）；不影响左侧。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>FrameRightScale</string>
+			<key>label</key>
+			<string>右侧逐帧图大小</string>
+			<key>min</key>
+			<real>0.5</real>
+			<key>max</key>
+			<real>2.0</real>
+			<key>default</key>
+			<real>1.0</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>0.05</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>右侧图层左右微调，±80pt；正值向右、负值向左。最终位置会夹回岛内。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>FrameRightOffsetX</string>
+			<key>label</key>
+			<string>右侧逐帧图水平移动</string>
+			<key>min</key>
+			<real>-80.0</real>
+			<key>max</key>
+			<real>80.0</real>
+			<key>default</key>
+			<real>0.0</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>1.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>右侧图层上下微调，±80pt；正值向下、负值向上。最终位置会夹回岛内。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>FrameRightOffsetY</string>
+			<key>label</key>
+			<string>右侧逐帧图垂直移动</string>
 			<key>min</key>
 			<real>-80.0</real>
 			<key>max</key>
