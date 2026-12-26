@@ -753,8 +753,20 @@ static NSString * DIFrameSignatureCached(NSString *dir) {
 static NSCache<NSString *, NSArray<UIImage *> *> * DIFrameCache(void) {
     static NSCache *c = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ c = [NSCache new]; c.countLimit = 3; });
+    // 0.0.42：左右各一组时最多两份已解码帧序列常驻，别让切组残留第三份。
+    dispatch_once(&once, ^{ c = [NSCache new]; c.countLimit = 2; });
     return c;
+}
+// 0.0.42：左右两层可能各自解码一组，全局并发队列会同时跑两份 PNG 解码，
+// 峰值内存 / CPU 翻倍，SpringBoard 被 jetsam + watchdog 打死（0.0.41 反复注销）。
+// 统一走串行队列，任何时刻只解码一组。
+static dispatch_queue_t DIFrameDecodeQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.songpihuadan.islandbg.framedecode", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
 }
 static NSString * DIFrameCacheKey(NSString *dir, NSString *sig, CGFloat side) {
     return [NSString stringWithFormat:@"%@|%@|%.0f", dir, sig ?: @"", side];
@@ -814,9 +826,12 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
     if (paths.count == 0) { self.frames = nil; return; }
     NSInteger seq = ++self.loadSeq;
     __weak DIFrameClip *weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_async(DIFrameDecodeQueue(), ^{
         NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:paths.count];
         for (NSString *p in paths) {
+            // 0.0.42：组切换后旧解码任务立即放弃，别在串行队列里排队撑内存。
+            DIFrameClip *cur = weakSelf;
+            if (!cur || seq != cur.loadSeq) return;
             UIImage *im = DIFrameThumb(p, maxSide);
             if (im) [imgs addObject:im];
         }
@@ -934,7 +949,9 @@ static void DIActivateFrameLayer(DIFrameClip *clip, UIView *layer, NSString *dir
     [DIFrameClips() addObject:clip];
     DIConfigureClipPlayback(clip, (CGFloat)fps);   // 本地目录帧已由 DIFrameThumb 预解码
     NSString *sig = DIFrameSignatureCached(dir);
-    CGFloat side = MIN(240.0, MAX(66.0, maxSide * 3.0));
+    // 0.0.42：缩略图按 2 倍 pt（上限 120px、下限 48px）预解码，而不是 3 倍 /240px。
+    // 左右两组同时存在时常驻内存压到原来的 ~1/4，避免 SpringBoard 被 jetsam kill。
+    CGFloat side = MIN(120.0, MAX(48.0, maxSide * 2.0));
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (![clip.dir isEqualToString:dir] || ![clip.signature isEqualToString:sig]) {
         clip.dir = dir;
