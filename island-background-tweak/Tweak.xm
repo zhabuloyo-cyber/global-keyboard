@@ -298,14 +298,18 @@ static BOOL DIWriteSharedString(NSString *name, NSString *s) {
 // 只看 pasteboard.string 会永远读不到、然后反复 addItems 让剪贴板膨胀。
 static NSString * DIGeneralConfigString(void) {
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    NSString *raw = pb.string;
-    if ([raw hasPrefix:kDIPrefix]) return raw;
+    // 0.0.34：配置 item 被周期覆写后，SpringBoard 与 MediaRemoteUI 都可能各自补回
+    // 一份，items 里会短暂共存新旧两串。返回最后一份（最新补回的）才不会读到旧值，
+    // 否则远端 DIState 永远停在旧缩放/偏移上，表现就是「滑块拖了没反应」。
+    NSString *last = nil;
     for (NSDictionary *item in pb.items) {
         id v = item[@"public.utf8-plain-text"];
         NSString *s = [v isKindOfClass:[NSString class]] ? v : nil;
-        if ([s hasPrefix:kDIPrefix]) return s;
+        if ([s hasPrefix:kDIPrefix]) last = s;
     }
-    return nil;
+    if (last) return last;
+    NSString *raw = pb.string;
+    return [raw hasPrefix:kDIPrefix] ? raw : nil;
 }
 // generalPasteboard 被清空后，用 addItems: 把配置补回去，不覆盖用户刚复制的内容。
 static void DIEnsureGeneralConfig(void) {
@@ -340,13 +344,22 @@ static void DIEnsureGeneralFrameBlob(void) {
     NSData *blob = DISharedData(@"frames.bin");
     if (!blob) return;
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    BOOL hasBlob = NO, mismatch = NO;
     for (NSDictionary *item in pb.items) {
         id v = item[kDIFrameBlobType];
         if (![v isKindOfClass:[NSData class]]) continue;
-        if ([v length] == [blob length]) return;
-        DIPublishGeneralFrameBlob(blob);
-        return;
+        hasBlob = YES;
+        mismatch = ([v length] != [blob length]);
+        break;
     }
+    if (hasBlob && !mismatch) return;      // 已是最新组，不写剪贴板
+    // 0.0.34：拖动滑块连续发通知 + 剪贴板周期覆写时，若无节流会反复补发
+    // 2.49MB 帧包（0.0.24 因此删过自愈 timer）。远端已有解码帧兜底，最多 3 秒补一次。
+    static NSTimeInterval lastRestore = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastRestore < 3.0) return;
+    lastRestore = now;
+    if (mismatch) { DIPublishGeneralFrameBlob(blob); return; }
     [pb addItems:@[@{kDIFrameBlobType: blob}]];
     DILog(@"general pasteboard frame blob restored (%lu bytes)", (unsigned long)blob.length);
 }
@@ -838,12 +851,20 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
 // 高倍速不再拉高 CADisplayLink 的图像赋值频率（原来 58 次/秒全是主线程同步解码），
 // 而是每次刷新前进若干帧 —— 即用户说的「抽帧」，速度不变、负载减半。
 static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS, NSUInteger stride) {
-    clip.stride = MAX((NSUInteger)1, stride);
-    CGFloat eff = MAX(0.25f, sourceFPS / (CGFloat)clip.stride);  // 抽帧后数组帧/秒
-    CGFloat refresh = MIN(30.0f, eff);
+    NSUInteger st = MAX((NSUInteger)1, stride);
+    CGFloat eff = MAX(0.25f, sourceFPS / (CGFloat)st);  // 抽帧后数组帧/秒
+    if (!isfinite(eff)) eff = 30.0f;
+    CGFloat refresh = MIN(30.0f, MAX(1.0f, eff));
+    CGFloat step = eff / refresh;
+    // 0.0.34：attach 每 0.2s 甚至每个 layout hook 都会调这里，无条件清零 stepCarry
+    // 会把小数步长累积永远打断（例 2.9 帧/次退化成 2 帧/次），播放速度忽快忽慢。
+    // 只有播放参数真正变化时才复位。
+    BOOL changed = (clip.stride != st || fabs(clip.fps - refresh) > 0.01 ||
+                    fabs(clip.frameStep - step) > 0.001);
+    clip.stride = st;
     clip.fps = refresh;
-    clip.frameStep = eff / refresh;   // >1 表示每次刷新跳过中间帧
-    clip.stepCarry = 0;
+    clip.frameStep = step;
+    if (changed || !isfinite(clip.stepCarry)) clip.stepCarry = 0;
 }
 
 @implementation DIFrameClip
@@ -883,17 +904,26 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS, NSUInt
     });
 }
 - (void)tick:(CADisplayLink *)link {
-    if (self.frames.count == 0 || !self.animView || self.animView.hidden || !self.animView.superview) return;
-    NSTimeInterval iv = 1.0 / (double)MAX(1.0, self.fps);
+    NSUInteger n = self.frames.count;
+    if (n == 0 || !self.animView || self.animView.hidden || !self.animView.superview) return;
+    CGFloat fps = (isfinite(self.fps) && self.fps >= 1.0f) ? MIN(60.0f, self.fps) : 30.0f;
+    NSTimeInterval iv = 1.0 / (double)fps;
     NSTimeInterval now = link.timestamp;
     if (self.lastStamp != 0 && now - self.lastStamp < iv) return;
+    // 0.0.34：后台/挂起恢复后 timestamp 会跳一大截，不能用旧的 lastStamp 判间隔，
+    // 否则连续几十帧被当成「未到间隔」直接丢弃，画面看起来就是卡死。
+    if (self.lastStamp != 0 && now - self.lastStamp > 1.0) self.lastStamp = 0;
     self.lastStamp = now;
     // 小数步长累积：例如 1.47 帧/次会按 1、1、2、1、2… 前进，平均速度精确。
-    self.stepCarry += MAX(1.0f, self.frameStep);
-    NSInteger adv = (NSInteger)floor(self.stepCarry);
-    self.stepCarry -= (CGFloat)adv;
+    CGFloat step = (isfinite(self.frameStep) && self.frameStep > 0) ? self.frameStep : 1.0f;
+    CGFloat carry = isfinite(self.stepCarry) ? self.stepCarry : 0;
+    carry += MAX(1.0f, step);
+    NSInteger adv = (NSInteger)floor(carry);
+    carry -= (CGFloat)adv;
     if (adv < 1) adv = 1;
-    self.index = (self.index + adv) % self.frames.count;
+    if (adv > (NSInteger)n) adv = (NSInteger)n;
+    self.stepCarry = carry;
+    self.index = (self.index + (NSUInteger)adv) % n;
     ((UIImageView *)self.animView).image = self.frames[self.index];
 }
 - (void)start {
@@ -1228,8 +1258,13 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         CGRect t = CGRectMake(ctr.x - w / 2.0f + st.frameCompactOffsetX,
                               ctr.y - h / 2.0f + st.frameCompactOffsetY, w, h);
         CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
-        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
-        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
+        // 0.0.34：滑块量程 ±80，严格夹回 [0, cw-w] 会把所有向左/向上（负值）
+        // 拖动吃掉，实测 OffsetX=-27.4 被夹成 0，表现就是「无法移动位置」。
+        // 放宽到最多 80pt 越界（岛的圆角会自然裁掉超出部分），仍远小于
+        // 0.0.26 修过的 -138 错位。
+        CGFloat slack = 80.0f;
+        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, -slack), cw - t.size.width + slack);
+        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, -slack), ch - t.size.height + slack);
         r = t;
     }
     anim.frame = r;
@@ -1380,6 +1415,10 @@ static void DIScheduleFrameRefresh(void) {
 static NSTimeInterval sDILastRebuild = 0;
 
 static void DIKeepAliveTick(void) {
+    // 0.0.34：设备上有进程周期性整体覆写 generalPasteboard，配置 string 会被冲掉，
+    // 导致 MediaRemoteUI 读不到最新面板值、两边 DIState 不一致。这里用小数据
+    // 定时补回（不像 2.49MB 帧包那样空转），远端 0.2s tick 即可读到。
+    DIEnsureGeneralConfig();
     DIState *st = [DIState shared];
     // 逐帧层保活：打开文件夹、切换前后台、系统重建岛内容时，容器不一定触发布局，
     // 但封面 alpha / 子视图层级会被系统改回去。定时把逐帧层压回去，1.5s 内自愈。
@@ -1797,13 +1836,30 @@ static NSArray<UIImage *> *sDIRemotePreloaded = nil;
 static NSUInteger sDIRemotePreloadedLen = 0;
 static NSUInteger sDIRemotePreloadedStride = 1;   // 0.0.33：解码抽帧步长，用于补偿播放速度
 static NSString *sDIRemoteBlobSig = nil;
+// 0.0.34：后台解码在途标志 + 最后一份可用帧序列。
+// 设备上有进程周期性整体覆写 generalPasteboard，帧包 item 会瞬时消失；
+// 旧逻辑此时把 clip.frames 清空、又解不到新包，动画直接冻结（用户说的「卡死」）。
+static BOOL sDIRemotePreloading = NO;
+static NSArray<UIImage *> *sDIRemoteLastGoodFrames = nil;
 // 0.0.30：MediaRemoteUI 空闲时会被系统挂起，Darwin 通知常常丢失，
 // 面板里改的展开岛参数（缩放/偏移/速度）在远端 DIState 里一直是旧值。
 // tick 唤醒时比对剪贴板配置签名，变化就 reload，保证展开瞬间参数已生效。
 static NSString *sDIRemoteConfigRaw = nil;
+// 0.0.34：剪贴板被周期覆写冲掉配置串后，MediaRemoteUI 沙盒读不到 shared/config.json，
+// 两边 DIState 会各自回退到进程私有缓存，出现「面板改了缩放但远端还是旧值」。
+// 远端用最近一次有效配置串把 item 补回去（addItems 不覆盖用户内容）。
+static void DIRemoteEnsureConfigItem(void) {
+    if (DIGeneralConfigString()) return;
+    NSString *raw = sDIRemoteConfigRaw;
+    if (![raw hasPrefix:kDIPrefix]) return;
+    [[UIPasteboard generalPasteboard] addItems:@[@{@"public.utf8-plain-text": raw}]];
+}
 static void DIRemoteCheckConfig(void) {
     NSString *raw = DIGeneralConfigString();
-    if (!raw) return;                       // 剪贴板被周期覆写时保持上次配置
+    if (!raw) {                            // 剪贴板被周期覆写时保持上次配置并补回
+        DIRemoteEnsureConfigItem();
+        return;
+    }
     // NSString 的 hash 对长字符串只采样部分字符，1.5 -> 1.2 这类等长改动会漏检，
     // 必须整串比较，否则面板拖动后远端 DIState 一直是旧值。
     if (sDIRemoteConfigRaw && [raw isEqualToString:sDIRemoteConfigRaw]) return;
@@ -1813,20 +1869,26 @@ static void DIRemoteCheckConfig(void) {
 }
 static void DIRemoteTick(void);
 static void DIRemotePreloadFrames(void) {
+    if (sDIRemotePreloading) return;      // 同一时刻只排一个解码任务
     NSData *blob = DIRemoteBlobData();
-    if (!blob) return;
+    if (!blob) return;                    // 帧包被瞬时冲掉：保留已有帧，不清缓存
     NSString *sig = DIFrameBlobSignature();
     NSUInteger len = blob.length;
     if (sDIRemotePreloaded && sDIRemotePreloadedLen == len &&
         sig && [sig isEqualToString:sDIRemoteBlobSig]) return;
     sDIRemoteBlobSig = [sig copy];   // 同步记录，异步解码期间文件再变也能被 tick 发现
+    sDIRemotePreloading = YES;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSUInteger stride = 1;
         NSArray *imgs = DIRemoteDecodeBlob(blob, &stride);
         dispatch_async(dispatch_get_main_queue(), ^{
-            sDIRemotePreloaded = imgs;
-            sDIRemotePreloadedLen = len;
-            sDIRemotePreloadedStride = MAX((NSUInteger)1, stride);
+            sDIRemotePreloading = NO;
+            if (imgs.count) {
+                sDIRemotePreloaded = imgs;
+                sDIRemoteLastGoodFrames = imgs;   // 永久兜底：剪贴板再被冲掉也有帧可播
+                sDIRemotePreloadedLen = len;
+                sDIRemotePreloadedStride = MAX((NSUInteger)1, stride);
+            }
             DILog(@"remote frames preloaded %lu frames (stride %lu) %lu bytes sig=%@",
                   (unsigned long)imgs.count, (unsigned long)sDIRemotePreloadedStride,
                   (unsigned long)len, sDIRemoteBlobSig);
@@ -1840,8 +1902,12 @@ static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
     if (sDIRemotePreloaded.count && sig && [sig isEqualToString:sDIRemoteBlobSig])
         return sDIRemotePreloaded;
     // 0.0.33：绝不在主线程同步解码整包 PNG（原来这里会卡住展开动画）。
-    // 交给后台预热，完成回调会 DIRemoteTick 立即补帧；这里返回 nil 让 attach 下轮重试。
+    // 交给后台预热，完成回调会 DIRemoteTick 立即补帧。
     DIRemotePreloadFrames();
+    // 0.0.34：帧包被周期覆写瞬时读不到时，绝不能返回 nil —— 那会让 clip.frames
+    // 变空、CADisplayLink 空转，画面冻结在最后一帧。先继续播最后一份有效序列。
+    if (sDIRemotePreloaded.count) return sDIRemotePreloaded;
+    if (sDIRemoteLastGoodFrames.count) return sDIRemoteLastGoodFrames;
     return nil;
 }
 
@@ -1855,8 +1921,19 @@ static void DIConsumeFrameSandboxToken(void) {
 }
 
 // 在远端 MRU 视图上叠逐帧层：定位直接用 artworkView.frame，不需要猜坐标。
+// 0.0.34：重入保护。6 个 layout/frame/hidden hook 都会调 attach，而 attach 里的
+// bringSubviewToFront / anim.frame 赋值又可能触发 host 重新布局，展开动画期间
+// 高频递归会把主线程压死（用户说的「卡死」另一来源）。
+static BOOL sDIRemoteAttachBusy = NO;
+static void DIRemoteAttachInner(UIView *host);
 static void DIRemoteAttach(UIView *host) {
-    if (!host) return;
+    if (!host || sDIRemoteAttachBusy) return;
+    sDIRemoteAttachBusy = YES;
+    @try { DIRemoteAttachInner(host); }
+    @finally { sDIRemoteAttachBusy = NO; }
+}
+static CGRect sDIRemoteLastGoodRect = CGRectZero;
+static void DIRemoteAttachInner(UIView *host) {
     DIState *st = [DIState shared];
     BOOL on = st.enabled && st.frameEnabledExpanded;
     UIView *anim = [host viewWithTag:kDIFrameTag];
@@ -1906,7 +1983,10 @@ static void DIRemoteAttach(UIView *host) {
     }
     if (!on || !content || !big || !visible || host.hidden || host.alpha < 0.01) {
         if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
-        if (anim) { anim.hidden = YES; anim.frame = CGRectZero; }
+        // 0.0.34：绝不清零 frame。展开/收起过渡里 visible 判据会反复抖动，
+        // 清零后某个 layout hook 又把 hidden 设回 NO，就成了「有图但 0×0 不可见」，
+        // 用户拖动缩放/水平/垂直滑块完全看不到效果。
+        if (anim) anim.hidden = YES;
         return;
     }
     // 以真实封面中心为锚、边长锁在 [min,max] 的方块。展开动画把 artworkView
@@ -1936,10 +2016,20 @@ static void DIRemoteAttach(UIView *host) {
         // 过渡态也按稳定参考框夹，完全展开后才用真实 bounds。
         CGFloat cw = MAX(DIExpandedMinWidth(), host.bounds.size.width);
         CGFloat ch = MAX(140.0f, host.bounds.size.height);
-        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
-        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
+        // 0.0.34：与紧凑岛一致放宽 ±80，负值偏移不再被夹成 0（无法移动位置）。
+        CGFloat slack = 80.0f;
+        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, -slack), cw - t.size.width + slack);
+        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, -slack), ch - t.size.height + slack);
         r = t;
     }
+    // 0.0.34：过渡态偶尔算出 0 / NaN 的 rect，沿用上一次有效几何，
+    // 绝不再让逐帧层变成 0×0（有图却看不见 = 缩放与移动滑块像失效）。
+    if (!isfinite(r.origin.x) || !isfinite(r.origin.y) ||
+        r.size.width < 1 || r.size.height < 1) {
+        if (sDIRemoteLastGoodRect.size.width >= 1) r = sDIRemoteLastGoodRect;
+        else return;
+    }
+    sDIRemoteLastGoodRect = r;
 
     if (!anim) {
         anim = [[UIImageView alloc] initWithFrame:r];
@@ -2028,15 +2118,19 @@ static void DIRemoteTick(void) {
     // 0.0.28：SpringBoard 异步重打包完成后才落地新组 blob，这里主动检测并
     // 强制所有 clip 丢弃旧帧序列，下一轮 attach 立即按新组重载。
     NSString *bs = DIFrameBlobSignature();
+    // 0.0.34：bs 为 nil 表示帧包 item 正被周期性覆写冲掉，属瞬时状态，
+    // 绝不能当成「切组」去清空 clip.frames —— 那正是画面卡死的直接原因。
     if (bs && ![bs isEqualToString:sDIRemoteBlobSig]) {
         sDIRemoteBlobSig = [bs copy];
-        sDIRemotePreloaded = nil;
-        sDIRemotePreloadedLen = 0;
         DIRemotePreloadFrames();
+        // 解码新组期间继续播上一组，不让动画出现空窗。
+        NSArray *fallback = sDIRemotePreloaded.count ? sDIRemotePreloaded : sDIRemoteLastGoodFrames;
         for (DIFrameClip *c in [DIFrameClips() copy]) {
-            c.frames = nil; c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
+            c.frames = fallback;
+            c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
         }
-        DILog(@"remote frames blob changed, reload clips");
+        DILog(@"remote frames blob changed, reload clips (fallback %lu frames)",
+              (unsigned long)fallback.count);
     }
     sDIDiscoverVisits = 0;
     NSMutableArray *hosts = [NSMutableArray array];
@@ -2059,15 +2153,18 @@ static void DIRemoteSetup(void) {
     DIRemotePreloadFrames();  // 0.0.27：先解码帧包，展开时零等待
     int tok = 0;
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
+        // 0.0.34：配置串被周期覆写冲掉时不要把它记成 nil，否则远端再也无法补回；
+        // 先补回 item 再 reload，保证面板新值落到远端 DIState。
+        NSString *cur = DIGeneralConfigString();
+        if (cur) sDIRemoteConfigRaw = [cur copy];
+        else DIRemoteEnsureConfigItem();
         [[DIState shared] reload];
-        sDIRemoteConfigRaw = [DIGeneralConfigString() copy];
         DIConsumeFrameSandboxToken();
-        // 0.0.28：通知到达时新组 blob 通常还没落地，这里只作废缓存与 clip，
-        // 由 tick 的 blob 签名检测在新文件写完后自动重预热，避免预热到旧组帧。
-        sDIRemotePreloaded = nil;
-        sDIRemotePreloadedLen = 0;
+        // 0.0.28：通知到达时新组 blob 通常还没落地，由 tick 的 blob 签名检测
+        // 在新文件写完后自动重预热。0.0.34：不再清空已解码帧与 clip.frames，
+        // 否则新组解码前会出现空窗，看起来就是卡死。
         for (DIFrameClip *c in [DIFrameClips() copy]) {
-            c.frames = nil; c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
+            c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
         }
         DIRemoteTick();
     });
