@@ -1,7 +1,7 @@
 Package: com.songpihuadan.globalkb
 Name: GlobalKeyboard
-Version: 0.0.2
-Architecture: iphoneos-arm64
+Version: 0.0.3
+Architecture: iphoneos-arm64e
 Description: 全局键盘视频背景 - 所有第三方 App 键盘播放视频背景，设置面板可从相册自定义视频、总开关控制。
 Maintainer: 怂皮花蛋
 Author: 怂皮花蛋
