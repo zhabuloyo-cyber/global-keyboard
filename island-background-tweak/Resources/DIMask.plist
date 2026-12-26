@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>岛面遮罩</string>
+			<key>footerText</key>
+			<string>压暗背景以突出图标与文字，或隐藏系统自带的黑色幕布。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>0.00 = 不压暗，0.25 为默认，数值越大越暗（范围 0–0.90）。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>DimAlpha</string>
+			<key>label</key>
+			<string>暗化程度</string>
+			<key>min</key>
+			<real>0.0</real>
+			<key>max</key>
+			<real>0.9</real>
+			<key>default</key>
+			<real>0.25</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>0.01</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>HideCurtain</string>
+			<key>label</key>
+			<string>隐藏系统黑色幕布</string>
+			<key>default</key>
+			<true/>
+			<key>icon</key>
+			<string>DIIconDim.png</string>
+		</dict>
+	</array>
+</dict>
+</plist>

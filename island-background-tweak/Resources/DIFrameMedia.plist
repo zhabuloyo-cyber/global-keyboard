@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>逐帧图素材</string>
+			<key>footerText</key>
+			<string>用逐帧 PNG 序列代替紧凑岛的专辑封面。每个子文件夹是一组，按文件名顺序循环播放。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>FrameEnabledCompact</string>
+			<key>label</key>
+			<string>逐帧图代替专辑封面</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>选择逐帧组</string>
+			<key>action</key>
+			<string>selectCompactFrameGroup:</string>
+			<key>icon</key>
+			<string>DIIconPreview.png</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>打开逐帧图目录</string>
+			<key>action</key>
+			<string>openCompactFrameFolder:</string>
+			<key>icon</key>
+			<string>DIIconFolder.png</string>
+		</dict>
+	</array>
+</dict>
+</plist>

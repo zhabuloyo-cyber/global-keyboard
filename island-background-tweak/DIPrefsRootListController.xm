@@ -13,6 +13,171 @@
 #import <objc/runtime.h>
 #import "DIPrefs.h"
 #import "DIMediaPreviewController.h"
+#include <math.h>
+
+@class DISubListController;
+
+#pragma mark - 图一样式的滑块：标题 + 数值 + ± 步进 + 蓝色滑条
+
+// 标准 PSSliderCell 只有一条滑条；这里按参考图重画：
+// 第一行「标题 … −  数值  +」，第二行细蓝色滑条（系统白色圆滑块）。
+// 值读写走 DIPrefsReadConfig / setPreferenceValue:specifier:，与原来的
+// 配置通道完全一致，所以子页面里也能即时同步到 SpringBoard。
+@interface DIStepperSliderCell : UITableViewCell
+@property (nonatomic, strong) PSSpecifier *diSpec;
+@property (nonatomic, weak) id diTarget;
+@property (nonatomic, strong) UILabel *diTitle;
+@property (nonatomic, strong) UILabel *diValue;
+@property (nonatomic, strong) UIButton *diMinus;
+@property (nonatomic, strong) UIButton *diPlus;
+@property (nonatomic, strong) UISlider *diSlider;
+@property (nonatomic) CGFloat diMin, diMax, diStep, diCurrent;
+- (void)di_applySpec:(PSSpecifier *)spec target:(id)target;
+@end
+
+@implementation DIStepperSliderCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    self = [super initWithStyle:style reuseIdentifier:rid];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+
+        _diTitle = [UILabel new];
+        _diTitle.font = [UIFont boldSystemFontOfSize:17];
+        _diTitle.textColor = [UIColor colorWithRed:0.44 green:0.44 blue:0.47 alpha:1.0];
+        _diTitle.adjustsFontSizeToFitWidth = YES;
+        [self.contentView addSubview:_diTitle];
+
+        _diValue = [UILabel new];
+        _diValue.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        _diValue.textColor = [UIColor labelColor];
+        _diValue.textAlignment = NSTextAlignmentCenter;
+        [self.contentView addSubview:_diValue];
+
+        UIColor *btnColor = [UIColor colorWithRed:0.62 green:0.62 blue:0.65 alpha:1.0];
+        _diMinus = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_diMinus setTitle:@"−" forState:UIControlStateNormal];
+        _diMinus.titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightThin];
+        [_diMinus setTitleColor:btnColor forState:UIControlStateNormal];
+        [_diMinus addTarget:self action:@selector(di_stepDown) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_diMinus];
+
+        _diPlus = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_diPlus setTitle:@"+" forState:UIControlStateNormal];
+        _diPlus.titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightThin];
+        [_diPlus setTitleColor:btnColor forState:UIControlStateNormal];
+        [_diPlus addTarget:self action:@selector(di_stepUp) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentView addSubview:_diPlus];
+
+        _diSlider = [UISlider new];
+        _diSlider.minimumTrackTintColor = [UIColor systemBlueColor];
+        _diSlider.maximumTrackTintColor = [UIColor colorWithRed:0.88 green:0.88 blue:0.90 alpha:1.0];
+        _diSlider.continuous = YES;
+        [_diSlider addTarget:self action:@selector(di_sliderChanged:) forControlEvents:UIControlEventValueChanged];
+        [_diSlider addTarget:self action:@selector(di_sliderEnded:)
+            forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                             UIControlEventTouchCancel];
+        [self.contentView addSubview:_diSlider];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat pad = 20.0f;
+    _diTitle.frame = CGRectMake(pad, 8.0f, MAX(60.0f, w * 0.42f), 28.0f);
+    CGFloat bw = 36.0f, vw = 66.0f;
+    CGFloat right = w - pad;
+    _diPlus.frame  = CGRectMake(right - bw, 6.0f, bw, 30.0f);
+    _diValue.frame = CGRectMake(right - bw - vw, 6.0f, vw, 30.0f);
+    _diMinus.frame = CGRectMake(right - bw - vw - bw, 6.0f, bw, 30.0f);
+    _diSlider.frame = CGRectMake(pad, 44.0f, MAX(40.0f, w - pad * 2), 28.0f);
+}
+- (void)di_applySpec:(PSSpecifier *)spec target:(id)target {
+    self.diSpec = spec;
+    self.diTarget = target;
+    self.diTitle.text = [spec propertyForKey:@"label"] ?: @"";
+    self.diMin = [[spec propertyForKey:@"min"] floatValue];
+    self.diMax = [[spec propertyForKey:@"max"] floatValue];
+    if (self.diMax <= self.diMin) self.diMax = self.diMin + 1.0f;
+    id st = [spec propertyForKey:@"diStep"];
+    self.diStep = st ? [st floatValue] : (self.diMax - self.diMin) / 100.0f;
+    if (self.diStep <= 0) self.diStep = (self.diMax - self.diMin) / 100.0f;
+    [self di_refresh];
+}
+- (void)di_refresh {
+    NSString *key = [self.diSpec propertyForKey:@"key"];
+    id v = key ? DIPrefsReadConfig()[key] : nil;
+    if (!v) v = [self.diSpec propertyForKey:@"default"];
+    CGFloat c = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : self.diMin;
+    if (!isfinite(c)) c = self.diMin;
+    self.diCurrent = MIN(MAX(c, self.diMin), self.diMax);
+    [self di_render];
+}
+- (void)di_render {
+    self.diValue.text = [NSString stringWithFormat:@"%.2f", self.diCurrent];
+    CGFloat frac = (self.diCurrent - self.diMin) / (self.diMax - self.diMin);
+    self.diSlider.value = MIN(1.0f, MAX(0.0f, frac));
+}
+- (void)di_setCurrent:(CGFloat)v {
+    self.diCurrent = MIN(MAX(v, self.diMin), self.diMax);
+    [self di_render];
+}
+- (void)di_stepUp   { [self di_setCurrent:self.diCurrent + self.diStep]; [self di_commit]; }
+- (void)di_stepDown { [self di_setCurrent:self.diCurrent - self.diStep]; [self di_commit]; }
+- (void)di_sliderChanged:(UISlider *)s {
+    [self di_setCurrent:self.diMin + (self.diMax - self.diMin) * s.value];
+    // 拖动时节流提交：100ms 内只写最后一次，避免刷爆剪贴板与 Darwin 通知。
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(di_commit) object:nil];
+    [self performSelector:@selector(di_commit) withObject:nil afterDelay:0.1];
+}
+- (void)di_sliderEnded:(UISlider *)s {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(di_commit) object:nil];
+    [self di_commit];
+}
+- (void)di_commit {
+    NSNumber *v = @(self.diCurrent);
+    id t = self.diTarget;
+    if ([t respondsToSelector:@selector(setPreferenceValue:specifier:)]) {
+        [t setPreferenceValue:v specifier:self.diSpec];
+    } else {
+        NSString *key = [self.diSpec propertyForKey:@"key"];
+        if (!key) return;
+        NSMutableDictionary *cfg = DIPrefsMutableConfig();
+        cfg[key] = v;
+        DIPrefsWriteConfig(cfg);
+        DIPrefsNotify();
+    }
+}
+@end
+
+#pragma mark - 图二底部蓝色文字行
+
+@interface DIPlainLinkCell : UITableViewCell
+@property (nonatomic, strong) UILabel *diLabel;
+@end
+@implementation DIPlainLinkCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    self = [super initWithStyle:style reuseIdentifier:rid];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleDefault;
+        _diLabel = [UILabel new];
+        _diLabel.font = [UIFont boldSystemFontOfSize:16];
+        _diLabel.textColor = [UIColor systemBlueColor];
+        _diLabel.textAlignment = NSTextAlignmentLeft;
+        [self.contentView addSubview:_diLabel];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _diLabel.frame = CGRectMake(20.0f, 0, MAX(40.0f, self.contentView.bounds.size.width - 40.0f),
+                                self.contentView.bounds.size.height);
+}
+@end
 
 // 让本插件设置页每一行的图标固定显示在左侧，文字/滑块自动右移。
 // 用关联对象标记只处理本插件注入的图标，避免影响系统设置其它页面。
@@ -190,8 +355,35 @@ static UIImage * DIRowIcon(NSString *name) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+
+    // 图一滑块：完全自绘，不经过 PSSliderCell（父类只会铺一条普通滑条）。
+    if ([spec propertyForKey:@"diStepperSlider"]) {
+        static NSString *rid = @"DIStepperSliderCell";
+        DIStepperSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:rid];
+        if (!cell) cell = [[DIStepperSliderCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid];
+        [cell di_applySpec:spec target:self];
+        return cell;
+    }
+
+    // 底部蓝色文字按钮：自绘，避免 PSButtonCell 的居中布局覆盖样式。
+    if ([spec propertyForKey:@"diPlainLink"]) {
+        static NSString *rid = @"DIPlainLinkCell";
+        DIPlainLinkCell *c = [tableView dequeueReusableCellWithIdentifier:rid];
+        if (!c) c = [[DIPlainLinkCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:rid];
+        c.diLabel.text = [spec propertyForKey:@"label"] ?: @"";
+        return c;
+    }
+
+    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+
+    // 分类入口：黑色粗体 + 右侧灰色箭头（图二卡片行）。
+    if ([spec propertyForKey:@"diCategory"]) {
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:16];
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+
     NSString *iconName = [spec propertyForKey:@"icon"];
     UIImage *icon = DIRowIcon(iconName);
     if (icon && cell.imageView) {
@@ -205,11 +397,85 @@ static UIImage * DIRowIcon(NSString *name) {
     return cell;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    if ([spec propertyForKey:@"diStepperSlider"]) return 78.0f;
+    if ([spec propertyForKey:@"diCategory"] || [spec propertyForKey:@"diPlainLink"]) return 48.0f;
+    return 44.0f;   // 标准设置行高，不调用 super 以免父类未实现该代理方法
+}
+
+// 图二顶部：图标 + 标题 + 副标题 + 落款，位于卡片之外。
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    if (section != 0 || [self isKindOfClass:[DISubListController class]])
+        return [super tableView:tableView viewForHeaderInSection:section];
+    CGFloat w = tableView.bounds.size.width;
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0f)];
+    v.backgroundColor = [UIColor clearColor];
+
+    UIImageView *iv = [[UIImageView alloc] initWithImage:DIRowIcon(@"DIIcon.png")];
+    iv.frame = CGRectMake((w - 58.0f) / 2.0f, 12.0f, 58.0f, 58.0f);
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.layer.cornerRadius = 14.0f;
+    iv.layer.masksToBounds = YES;
+    [v addSubview:iv];
+
+    UIColor *purple = [UIColor colorWithRed:0.48 green:0.44 blue:0.76 alpha:1.0];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 76.0f, w, 24.0f)];
+    title.text = @"怂皮花蛋的灵动岛";
+    title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+    title.textColor = purple;
+    title.textAlignment = NSTextAlignmentCenter;
+    [v addSubview:title];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(0, 102.0f, w, 18.0f)];
+    sub.text = @"每个位置都有自己的节奏与画面";
+    sub.font = [UIFont systemFontOfSize:12];
+    sub.textColor = [purple colorWithAlphaComponent:0.75];
+    sub.textAlignment = NSTextAlignmentCenter;
+    [v addSubview:sub];
+
+    UILabel *by = [[UILabel alloc] initWithFrame:CGRectMake(0, 120.0f, w, 16.0f)];
+    by.text = @"怂皮花蛋出品";
+    by.font = [UIFont systemFontOfSize:11];
+    by.textColor = [purple colorWithAlphaComponent:0.6];
+    by.textAlignment = NSTextAlignmentCenter;
+    [v addSubview:by];
+    return v;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    if (section == 0 && ![self isKindOfClass:[DISubListController class]]) return 142.0f;
+    return UITableViewAutomaticDimension;
+}
+
 - (void)showTitle:(NSString *)title msg:(NSString *)msg {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
         message:msg preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+#pragma mark - 图二底部蓝色文字入口
+
+- (void)showMaterialInfo:(id)sender {
+    [self showTitle:@"素材模式与目录" msg:DIPrefsStatusText()];
+}
+
+- (void)openMediaFolder:(id)sender {
+    NSURL *url = DIPrefsFilzaFolderURL();
+    __weak typeof(self) weakSelf = self;
+    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf showTitle:@"素材主目录"
+                          msg:[NSString stringWithFormat:@"把图片 / 视频放这里，再回到设置里「预览并选择背景」：\n%@", kDIMediaDir]];
+        });
+    }];
+}
+
+- (void)refreshSystemUI:(id)sender {
+    DIPrefsNotify();
+    [self showTitle:@"已刷新" msg:@"已通知 SpringBoard 重新读取配置并刷新灵动岛，无需注销。"];
 }
 
 #pragma mark - 开关 / 滑块
@@ -311,4 +577,19 @@ static UIImage * DIRowIcon(NSString *name) {
     }
 }
 
+@end
+
+#pragma mark - 分类子页面：由主页 PSLinkCell 的 diFile 指定 plist
+
+@interface DISubListController : DIPrefsRootListController
+@end
+
+@implementation DISubListController
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        NSString *file = [self.specifier propertyForKey:@"diFile"] ?: @"Root";
+        _specifiers = [self loadSpecifiersFromPlistName:file target:self];
+    }
+    return _specifiers;
+}
 @end

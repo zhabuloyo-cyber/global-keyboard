@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>通用开关</string>
+			<key>footerText</key>
+			<string>总开关关闭时所有自定义背景与逐帧图都会停用，配置与素材文件保留。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>Enabled</string>
+			<key>label</key>
+			<string>启用自定义背景</string>
+			<key>default</key>
+			<true/>
+			<key>icon</key>
+			<string>DIIconEnable.png</string>
+		</dict>
+	</array>
+</dict>
+</plist>

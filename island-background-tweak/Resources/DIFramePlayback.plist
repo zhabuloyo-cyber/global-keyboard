@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>播放与速度</string>
+			<key>footerText</key>
+			<string>实际播放帧率 = 逐帧帧率 × 速度；超过 30 会自动跳帧播放，不增加主线程负担。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>紧凑岛逐帧图每秒播放的帧数，5–30，默认 12.00。数值越大动画越快，过高会增加耗电。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>FrameFPSCompact</string>
+			<key>label</key>
+			<string>逐帧帧率</string>
+			<key>min</key>
+			<real>5.0</real>
+			<key>max</key>
+			<real>30.0</real>
+			<key>default</key>
+			<real>12.0</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>0.5</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>播放速度倍率，0.25–3.00 倍，默认 1.00。与上一项相乘得到实际帧率。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>key</key>
+			<string>FrameSpeedCompact</string>
+			<key>label</key>
+			<string>逐帧图速度</string>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>3.0</real>
+			<key>default</key>
+			<real>1.0</real>
+			<key>diStepperSlider</key>
+			<true/>
+			<key>diStep</key>
+			<real>0.05</real>
+		</dict>
+	</array>
+</dict>
+</plist>
