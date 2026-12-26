@@ -131,14 +131,16 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
         [self.contentView addSubview:_captionBar];
 
         _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _nameLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        _nameLabel.font = DIScaledFont(13, UIFontWeightMedium, UIFontTextStyleFootnote);
+        _nameLabel.adjustsFontForContentSizeCategory = YES;
         _nameLabel.textColor = [UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:1.0];
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
         _nameLabel.numberOfLines = 1;
         [_captionBar addSubview:_nameLabel];
 
         _badgeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _badgeLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        _badgeLabel.font = DIScaledFont(11, UIFontWeightSemibold, UIFontTextStyleCaption2);
+        _badgeLabel.adjustsFontForContentSizeCategory = YES;
         _badgeLabel.textColor = [UIColor whiteColor];
         _badgeLabel.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.66f];
         _badgeLabel.textAlignment = NSTextAlignmentCenter;
@@ -148,7 +150,8 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 
         _checkLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _checkLabel.text = @"✓";
-        _checkLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+        _checkLabel.font = DIPreferredFont(UIFontTextStyleHeadline);
+        _checkLabel.adjustsFontForContentSizeCategory = YES;
         _checkLabel.textColor = [UIColor whiteColor];
         _checkLabel.backgroundColor = [UIColor colorWithRed:0.16 green:0.74 blue:0.36 alpha:1.0];
         _checkLabel.textAlignment = NSTextAlignmentCenter;
@@ -273,7 +276,8 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
     _emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _emptyLabel.numberOfLines = 0;
     _emptyLabel.textAlignment = NSTextAlignmentCenter;
-    _emptyLabel.font = [UIFont systemFontOfSize:15];
+    _emptyLabel.font = DIPreferredFont(UIFontTextStyleSubheadline);
+    _emptyLabel.adjustsFontForContentSizeCategory = YES;
     _emptyLabel.textColor = [UIColor colorWithRed:0.38 green:0.39 blue:0.44 alpha:1.0];
     _emptyLabel.hidden = YES;
     [self.view addSubview:_emptyLabel];
@@ -306,7 +310,8 @@ static UIImage * DIVideoThumbnail(NSString *path, NSTimeInterval *duration) {
 - (UIButton *)di_textButtonWithTitle:(NSString *)title action:(SEL)action {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:16];
+    btn.titleLabel.font = DIPreferredFont(UIFontTextStyleBody);
+    btn.titleLabel.adjustsFontForContentSizeCategory = YES;
     [btn sizeToFit];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return btn;

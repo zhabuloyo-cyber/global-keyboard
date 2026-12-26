@@ -62,16 +62,6 @@
 			<key>icon</key>
 			<string>DIIconSound.png</string>
 		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>打开逐帧图目录</string>
-			<key>action</key>
-			<string>openCompactFrameFolder:</string>
-			<key>icon</key>
-			<string>DIIconFolder.png</string>
-		</dict>
 	</array>
 </dict>
 </plist>

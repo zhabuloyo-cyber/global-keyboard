@@ -42,13 +42,15 @@
         self.contentView.backgroundColor = [UIColor clearColor];
 
         _diTitle = [UILabel new];
-        _diTitle.font = [UIFont boldSystemFontOfSize:17];
+        _diTitle.font = DIPreferredFont(UIFontTextStyleHeadline);
+        _diTitle.adjustsFontForContentSizeCategory = YES;
         _diTitle.textColor = [UIColor colorWithRed:0.44 green:0.44 blue:0.47 alpha:1.0];
         _diTitle.adjustsFontSizeToFitWidth = YES;
         [self.contentView addSubview:_diTitle];
 
         _diValue = [UILabel new];
-        _diValue.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        _diValue.font = DIPreferredFont(UIFontTextStyleBody);
+        _diValue.adjustsFontForContentSizeCategory = YES;
         _diValue.textColor = [UIColor labelColor];
         _diValue.textAlignment = NSTextAlignmentCenter;
         [self.contentView addSubview:_diValue];
@@ -56,14 +58,16 @@
         UIColor *btnColor = [UIColor colorWithRed:0.62 green:0.62 blue:0.65 alpha:1.0];
         _diMinus = [UIButton buttonWithType:UIButtonTypeSystem];
         [_diMinus setTitle:@"−" forState:UIControlStateNormal];
-        _diMinus.titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightThin];
+        _diMinus.titleLabel.font = DIScaledFont(26, UIFontWeightThin, UIFontTextStyleLargeTitle);
+        _diMinus.titleLabel.adjustsFontForContentSizeCategory = YES;
         [_diMinus setTitleColor:btnColor forState:UIControlStateNormal];
         [_diMinus addTarget:self action:@selector(di_stepDown) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_diMinus];
 
         _diPlus = [UIButton buttonWithType:UIButtonTypeSystem];
         [_diPlus setTitle:@"+" forState:UIControlStateNormal];
-        _diPlus.titleLabel.font = [UIFont systemFontOfSize:26 weight:UIFontWeightThin];
+        _diPlus.titleLabel.font = DIScaledFont(26, UIFontWeightThin, UIFontTextStyleLargeTitle);
+        _diPlus.titleLabel.adjustsFontForContentSizeCategory = YES;
         [_diPlus setTitleColor:btnColor forState:UIControlStateNormal];
         [_diPlus addTarget:self action:@selector(di_stepUp) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_diPlus];
@@ -83,14 +87,14 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
-    CGFloat pad = 20.0f;
-    _diTitle.frame = CGRectMake(pad, 8.0f, MAX(60.0f, w * 0.42f), 28.0f);
-    CGFloat bw = 36.0f, vw = 66.0f;
+    CGFloat pad = DIScaled(20.0f);
+    _diTitle.frame = CGRectMake(pad, DIScaled(8.0f), MAX(DIScaled(60.0f), w * 0.42f), DIScaled(28.0f));
+    CGFloat bw = DIScaled(36.0f), vw = DIScaled(66.0f);
     CGFloat right = w - pad;
-    _diPlus.frame  = CGRectMake(right - bw, 6.0f, bw, 30.0f);
-    _diValue.frame = CGRectMake(right - bw - vw, 6.0f, vw, 30.0f);
-    _diMinus.frame = CGRectMake(right - bw - vw - bw, 6.0f, bw, 30.0f);
-    _diSlider.frame = CGRectMake(pad, 44.0f, MAX(40.0f, w - pad * 2), 28.0f);
+    _diPlus.frame  = CGRectMake(right - bw, DIScaled(6.0f), bw, DIScaled(30.0f));
+    _diValue.frame = CGRectMake(right - bw - vw, DIScaled(6.0f), vw, DIScaled(30.0f));
+    _diMinus.frame = CGRectMake(right - bw - vw - bw, DIScaled(6.0f), bw, DIScaled(30.0f));
+    _diSlider.frame = CGRectMake(pad, DIScaled(44.0f), MAX(DIScaled(40.0f), w - pad * 2), DIScaled(28.0f));
 }
 - (void)di_applySpec:(PSSpecifier *)spec target:(id)target {
     self.diSpec = spec;
@@ -106,7 +110,7 @@
 }
 - (void)di_refresh {
     NSString *key = [self.diSpec propertyForKey:@"key"];
-    id v = key ? DIPrefsReadConfig()[key] : nil;
+    id v = key ? DIPrefsPlaybackValue(DIPrefsReadConfig(), key) : nil;
     if (!v) v = [self.diSpec propertyForKey:@"default"];
     CGFloat c = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : self.diMin;
     if (!isfinite(c)) c = self.diMin;
@@ -163,7 +167,8 @@
         self.contentView.backgroundColor = [UIColor clearColor];
         self.selectionStyle = UITableViewCellSelectionStyleDefault;
         _diLabel = [UILabel new];
-        _diLabel.font = [UIFont boldSystemFontOfSize:16];
+        _diLabel.font = DIPreferredFont(UIFontTextStyleHeadline);
+        _diLabel.adjustsFontForContentSizeCategory = YES;
         _diLabel.textColor = [UIColor systemBlueColor];
         _diLabel.textAlignment = NSTextAlignmentLeft;
         [self.contentView addSubview:_diLabel];
@@ -172,7 +177,8 @@
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _diLabel.frame = CGRectMake(20.0f, 0, MAX(40.0f, self.contentView.bounds.size.width - 40.0f),
+    CGFloat pad = DIScaled(20.0f);
+    _diLabel.frame = CGRectMake(pad, 0, MAX(DIScaled(40.0f), self.contentView.bounds.size.width - pad * 2),
                                 self.contentView.bounds.size.height);
 }
 @end
@@ -316,7 +322,7 @@ static const char kDIInjectedIconKey = 'F';
                             : @"每个子文件夹是一组逐帧图，选中后立刻生效";
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
-    return [NSString stringWithFormat:@"目录：%@\n把 PNG/JPG 按文件名顺序放进子文件夹即可新增一组。", self.rootDir];
+    return [NSString stringWithFormat:@"目录：%@\n把 PNG/JPG 按文件名顺序放进子文件夹即可新增一组。\n从主页「打开素材主目录」进入 frames/紧凑岛 管理这些文件夹。", self.rootDir];
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"g"];
@@ -406,7 +412,8 @@ static UIImage * DIRowIcon(NSString *name) {
 
     // 分类入口：黑色粗体 + 右侧灰色箭头（图二卡片行）。
     if ([spec propertyForKey:@"diCategory"]) {
-        cell.textLabel.font = [UIFont boldSystemFontOfSize:16];
+        cell.textLabel.font = DIPreferredFont(UIFontTextStyleHeadline);
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
         cell.textLabel.textColor = [UIColor labelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
@@ -426,9 +433,9 @@ static UIImage * DIRowIcon(NSString *name) {
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if ([spec propertyForKey:@"diStepperSlider"]) return 78.0f;
-    if ([spec propertyForKey:@"diCategory"] || [spec propertyForKey:@"diPlainLink"]) return 48.0f;
-    return 44.0f;   // 标准设置行高，不调用 super 以免父类未实现该代理方法
+    if ([spec propertyForKey:@"diStepperSlider"]) return DIScaled(78.0f);
+    if ([spec propertyForKey:@"diCategory"] || [spec propertyForKey:@"diPlainLink"]) return DIScaled(48.0f);
+    return DIScaled(44.0f);   // 标准设置行高，不调用 super 以免父类未实现该代理方法
 }
 
 // 图二顶部：图标 + 标题 + 副标题 + 落款，位于卡片之外。
@@ -441,34 +448,38 @@ static UIImage * DIRowIcon(NSString *name) {
         return nil;
     }
     CGFloat w = tableView.bounds.size.width;
-    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0f)];
+    CGFloat k = DIScaled(1.0f);   // 与字体同一缩放系数，文字变大时头部一起长高
+    UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 142.0f * k)];
     v.backgroundColor = [UIColor clearColor];
 
     UIImageView *iv = [[UIImageView alloc] initWithImage:DIRowIcon(@"DIIcon.png")];
-    iv.frame = CGRectMake((w - 58.0f) / 2.0f, 12.0f, 58.0f, 58.0f);
+    iv.frame = CGRectMake((w - 58.0f * k) / 2.0f, 12.0f * k, 58.0f * k, 58.0f * k);
     iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.layer.cornerRadius = 14.0f;
+    iv.layer.cornerRadius = 14.0f * k;
     iv.layer.masksToBounds = YES;
     [v addSubview:iv];
 
     UIColor *purple = [UIColor colorWithRed:0.48 green:0.44 blue:0.76 alpha:1.0];
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 76.0f, w, 24.0f)];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 76.0f * k, w, 24.0f * k)];
     title.text = @"怂皮花蛋的灵动岛";
-    title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+    title.font = DIPreferredFont(UIFontTextStyleTitle3);
+    title.adjustsFontForContentSizeCategory = YES;
     title.textColor = purple;
     title.textAlignment = NSTextAlignmentCenter;
     [v addSubview:title];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(0, 102.0f, w, 18.0f)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(0, 102.0f * k, w, 18.0f * k)];
     sub.text = @"每个位置都有自己的节奏与画面";
-    sub.font = [UIFont systemFontOfSize:12];
+    sub.font = DIPreferredFont(UIFontTextStyleFootnote);
+    sub.adjustsFontForContentSizeCategory = YES;
     sub.textColor = [purple colorWithAlphaComponent:0.75];
     sub.textAlignment = NSTextAlignmentCenter;
     [v addSubview:sub];
 
-    UILabel *by = [[UILabel alloc] initWithFrame:CGRectMake(0, 120.0f, w, 16.0f)];
+    UILabel *by = [[UILabel alloc] initWithFrame:CGRectMake(0, 120.0f * k, w, 16.0f * k)];
     by.text = @"怂皮花蛋出品";
-    by.font = [UIFont systemFontOfSize:11];
+    by.font = DIPreferredFont(UIFontTextStyleCaption2);
+    by.adjustsFontForContentSizeCategory = YES;
     by.textColor = [purple colorWithAlphaComponent:0.6];
     by.textAlignment = NSTextAlignmentCenter;
     [v addSubview:by];
@@ -476,7 +487,8 @@ static UIImage * DIRowIcon(NSString *name) {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    if (section == 0 && ![self isKindOfClass:NSClassFromString(@"DISubListController")]) return 142.0f;
+    if (section == 0 && ![self isKindOfClass:NSClassFromString(@"DISubListController")])
+        return 142.0f * DIScaled(1.0f);
     return UITableViewAutomaticDimension;
 }
 
@@ -488,10 +500,8 @@ static UIImage * DIRowIcon(NSString *name) {
 }
 
 #pragma mark - 图二底部蓝色文字入口
-
-- (void)showMaterialInfo:(id)sender {
-    [self showTitle:@"素材模式与目录" msg:DIPrefsStatusText()];
-}
+// 0.0.44：删掉「素材模式与目录」（只弹窗显示文字）与「刷新系统界面」
+//（改任何设置都会自动发通知刷新，功能重复），只保留打开素材主目录。
 
 - (void)openMediaFolder:(id)sender {
     NSURL *url = DIPrefsFilzaFolderURL();
@@ -505,11 +515,6 @@ static UIImage * DIRowIcon(NSString *name) {
     }];
 }
 
-- (void)refreshSystemUI:(id)sender {
-    DIPrefsNotify();
-    [self showTitle:@"已刷新" msg:@"已通知 SpringBoard 重新读取配置并刷新灵动岛，无需注销。"];
-}
-
 #pragma mark - 开关 / 滑块
 
 // 需要跨进程同步到 SpringBoard 的配置键（写入与回显共用同一份白名单）。
@@ -521,6 +526,7 @@ static BOOL DIConfigKey(NSString *key) {
             @"FrameEnabledCompact", @"FrameRightEnabled",
             @"FrameGroupCompact", @"FrameGroupRight",
             @"FrameFPSCompact", @"FrameSpeedCompact",
+            @"FrameFPSRight", @"FrameSpeedRight",
             @"FrameCompactScale", @"FrameCompactOffsetX", @"FrameCompactOffsetY",
             @"FrameRightScale", @"FrameRightOffsetX", @"FrameRightOffsetY"]];
     });
@@ -537,7 +543,7 @@ static BOOL DIConfigKey(NSString *key) {
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (DIConfigKey(key)) {
-        id v = DIPrefsReadConfig()[key];
+        id v = DIPrefsPlaybackValue(DIPrefsReadConfig(), key);
         if (v) return v;
         return [specifier propertyForKey:@"default"];
     }
@@ -569,26 +575,8 @@ static BOOL DIConfigKey(NSString *key) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)openCompactFrameFolder:(id)sender { [self openFrameFolderForIsland:0]; }
-
-- (void)openFrameFolderForIsland:(NSInteger)island {
-    NSString *name = (island == 1) ? @"展开岛" : @"紧凑岛";
-    NSString *path = [NSString stringWithFormat:@"%@/frames/%@", kDIMediaDir, name];
-    NSString *enc = [path stringByAddingPercentEncodingWithAllowedCharacters:
-                      [NSCharacterSet URLPathAllowedCharacterSet]];
-    NSURL *url = [NSURL URLWithString:[@"filza://view/" stringByAppendingString:(enc ?: path)]];
-    __weak typeof(self) weakSelf = self;
-    [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL success) {
-        if (success) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"逐帧图目录"
-                message:[NSString stringWithFormat:@"在下面目录里建「子文件夹」，每个子文件夹放一组 PNG 逐帧图：\n%@\n例如 %@/噜噜9/001.png、002.png……\n回到设置里用「选择逐帧组」切换。", path, path]
-                preferredStyle:UIAlertControllerStyleAlert];
-            [ac addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
-            [weakSelf presentViewController:ac animated:YES completion:nil];
-        });
-    }];
-}
+// 0.0.44：删掉「打开逐帧图目录」，与主目录入口重复；想进 frames 子目录
+// 从主页「打开素材主目录」进去即可。目录规则说明并入选组页脚注。
 
 #pragma mark - 素材预览 / 清除
 

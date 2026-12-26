@@ -72,7 +72,7 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>岛面遮罩</string>
+			<string>通用与遮罩</string>
 			<key>detail</key>
 			<string>DISubListController</string>
 			<key>diFile</key>
@@ -82,43 +82,11 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>通用开关</string>
-			<key>detail</key>
-			<string>DISubListController</string>
-			<key>diFile</key>
-			<string>DIGeneral</string>
-			<key>diCategory</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>素材模式与目录</string>
-			<key>action</key>
-			<string>showMaterialInfo:</string>
-			<key>diPlainLink</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>打开素材主目录</string>
 			<key>action</key>
 			<string>openMediaFolder:</string>
-			<key>diPlainLink</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>刷新系统界面</string>
-			<key>action</key>
-			<string>refreshSystemUI:</string>
 			<key>diPlainLink</key>
 			<true/>
 		</dict>

@@ -15,6 +15,7 @@
 //  配置字段： Enabled / DimAlpha / HideCurtain
 //            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
 //            / FrameEnabledCompact / FrameRightEnabled / FrameFPSCompact / FrameSpeedCompact
+//            / FrameFPSRight / FrameSpeedRight (右侧播放速度，缺省跟随左侧)
 //            / FrameGroupCompact (左侧封面组) / FrameGroupRight (右侧音频组，空=跟随左侧)
 //            / FrameCompact{Scale,OffsetX,OffsetY} (左侧封面逐帧层位置)
 //            / FrameRight{Scale,OffsetX,OffsetY} (右侧音频逐帧层位置，与左侧独立)
@@ -34,6 +35,24 @@ static NSString * const kDIVideoFile   = @"/var/mobile/Library/IslandBackground/
 
 static NSString * const kDIPrefix       = @"DICFG_V1:";
 static NSString * const kDINotifyName   = @"com.songpihuadan.islandbg.changed";
+
+#pragma mark - 跟随系统字体大小（Dynamic Type）
+// 所有面板文字都不再写死字号：优先用系统文本样式，需要特定字重时用 UIFontMetrics
+// 按内容尺寸类别缩放；UILabel / UIButton.titleLabel 再开
+// adjustsFontForContentSizeCategory，用户在「设置 → 显示与亮度 → 文字大小」里
+// 调整后无需重启设置页即可生效。行高与内边距同样按 DIScaled 缩放。
+static inline CGFloat DIScaled(CGFloat base) {
+    if (@available(iOS 11.0, *)) return [[UIFontMetrics defaultMetrics] scaledValueForValue:base];
+    return base;
+}
+static inline UIFont *DIPreferredFont(UIFontTextStyle style) {
+    return [UIFont preferredFontForTextStyle:style];
+}
+static inline UIFont *DIScaledFont(CGFloat size, UIFontWeight weight, UIFontTextStyle style) {
+    UIFont *f = [UIFont systemFontOfSize:size weight:weight];
+    if (@available(iOS 11.0, *)) f = [[UIFontMetrics metricsForTextStyle:style] scaledFontForFont:f];
+    return f;
+}
 
 // 用 Filza 打开素材文件夹（Filza 官方 URL Scheme：filza://view/<路径>）
 static inline NSURL * DIPrefsFilzaFolderURL(void) {
@@ -104,10 +123,35 @@ static inline NSDictionary * DIPrefsReadConfig(void) {
     return nil;
 }
 
+// 0.0.44：右侧播放参数（帧率 / 速度）未单独设置时跟随左侧，
+// 面板回显与 SpringBoard 的 DIState 用同一套规则，避免显示值与实际播放速度不一致。
+static inline id DIPrefsPlaybackValue(NSDictionary *cfg, NSString *key) {
+    id v = cfg[key];
+    if (v) return v;
+    if ([key isEqualToString:@"FrameFPSRight"]) return cfg[@"FrameFPSCompact"];
+    if ([key isEqualToString:@"FrameSpeedRight"]) return cfg[@"FrameSpeedCompact"];
+    return nil;
+}
+
+// 0.0.44：旧版本留下的展开岛逐帧字段与跨进程注入 token，功能已在 0.0.36 删除、
+// 面板上也没有对应项。每次写配置时顺手清掉，避免垃圾字段一直留在剪贴板 / 共享文件里。
+static inline NSArray<NSString *> * DIPrefsObsoleteKeys(void) {
+    static NSArray *a = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        a = @[@"FrameEnabledExpanded", @"FrameFPSExpanded", @"FrameSpeedExpanded",
+              @"FrameGroupExpanded", @"FrameExpandedScale", @"FrameExpandedOffsetX",
+              @"FrameExpandedOffsetY", @"FrameExpandScale", @"FrameExpandOffsetX",
+              @"FrameExpandOffsetY", @"SbxToken"];
+    });
+    return a;
+}
+
 // 可变配置副本（没有配置时给一份默认值）
 static inline NSMutableDictionary * DIPrefsMutableConfig(void) {
     NSDictionary *c = DIPrefsReadConfig();
     NSMutableDictionary *cfg = c ? [c mutableCopy] : [NSMutableDictionary dictionary];
+    [cfg removeObjectsForKeys:DIPrefsObsoleteKeys()];
     if (!cfg[@"Enabled"])   cfg[@"Enabled"] = @YES;
     if (!cfg[@"DimAlpha"])  cfg[@"DimAlpha"] = @0.25;
     return cfg;
@@ -131,33 +175,4 @@ static inline void DIPrefsNotify(void) {
 }
 
 // 当前配置的可读摘要（两个岛分别显示）
-static inline NSString * DIPrefsIslandText(NSDictionary *cfg, NSString *sfx) {
-    NSString * (^val)(NSString *) = ^NSString *(NSString *base) {
-        id x = cfg[[base stringByAppendingString:sfx]];
-        if (!x) x = cfg[base];
-        return [x isKindOfClass:[NSString class]] ? x : nil;
-    };
-    NSString *mode = val(@"Mode") ?: @"default";
-    NSString *vp = val(@"VideoPath");
-    NSString *ip = val(@"ImagePath");
-    if ([mode isEqualToString:@"video"] && vp.length > 0) {
-        NSString *name = val(@"VideoName");
-        if (name.length == 0) name = [vp lastPathComponent];
-        return [NSString stringWithFormat:@"视频 · %@", name ?: @"自定义视频"];
-    }
-    if ([mode isEqualToString:@"image"] && ip.length > 0) {
-        NSString *name = val(@"ImageName");
-        if (name.length == 0) name = [ip lastPathComponent];
-        return [NSString stringWithFormat:@"图片 · %@", name ?: @"自定义图片"];
-    }
-    return @"系统默认背景";
-}
-
-static inline NSString * DIPrefsStatusText(void) {
-    NSDictionary *cfg = DIPrefsReadConfig() ?: @{};
-    BOOL on = cfg[@"Enabled"] ? [cfg[@"Enabled"] boolValue] : YES;
-    CGFloat dim = cfg[@"DimAlpha"] ? [cfg[@"DimAlpha"] floatValue] : 0.25f;
-    return [NSString stringWithFormat:@"启用：%@\n暗化程度：%.0f%%\n紧凑岛：%@\n展开岛：%@\n素材文件夹：%@",
-            on ? @"开" : @"关", dim * 100,
-            DIPrefsIslandText(cfg, @"Compact"), DIPrefsIslandText(cfg, @"Expanded"), kDIMediaDir];
-}
+// 0.0.44：「素材模式与目录」入口已删，原先仅供它使用的状态文本函数一并移除。

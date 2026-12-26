@@ -17,10 +17,10 @@
 //  配置优先级：剪贴板 DICFG_V1:{json} > 本地缓存 > /var/mobile/Library/Preferences plist > 默认
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
-//               / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
-//               / FrameRightEnabled (紧凑岛右侧音频波形也用逐帧图)
+//               / FrameEnabledCompact / FrameRightEnabled (紧凑岛右侧音频波形也用逐帧图)
 //               / FrameGroupCompact (左侧封面组) / FrameGroupRight (右侧音频组，空则跟随左侧)
-//               / FrameSpeed{Compact,Expanded} (速度倍率，实际 fps = 帧率 × 倍率)
+//               / FrameFPSCompact / FrameSpeedCompact (左侧，实际 fps = 帧率 × 倍率)
+//               / FrameFPSRight / FrameSpeedRight (右侧，缺省跟随左侧)
 //               / FrameCompact{Scale,OffsetX,OffsetY} (左侧封面逐帧层位置微调)
 //               / FrameRight{Scale,OffsetX,OffsetY} (右侧音频逐帧层位置微调，与左侧独立)
 //  逐帧专辑图：frames/紧凑岛/<组名>/，每个子文件夹是一组 PNG 序列，按文件名循环播放；
@@ -225,6 +225,9 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) BOOL frameRightEnabled;        // 0.0.40：右侧音频波形也用逐帧图
 @property (nonatomic) NSInteger frameFPSCompact;
 @property (nonatomic) CGFloat frameSpeedCompact;      // 实际 fps = 帧率 × 倍率
+// 0.0.44：右侧音频逐帧层独立的帧率与速度，缺省跟随左侧。
+@property (nonatomic) NSInteger frameFPSRight;
+@property (nonatomic) CGFloat frameSpeedRight;
 @property (nonatomic, copy) NSString *frameGroupCompact;    // 左侧（专辑封面）子文件夹（组）名
 @property (nonatomic, copy) NSString *frameGroupRight;      // 0.0.41：右侧音频子文件夹（组）名，空则跟随左侧
 // 紧凑岛逐帧图层的位置微调（面板三个滑块，目视对齐用）。
@@ -416,6 +419,11 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
     v = DIConfigValue(cfg, file, @"FrameSpeedCompact");
     self.frameSpeedCompact = v ? MIN(3.0, MAX(0.25, [v floatValue])) : 1.0f;
+    // 0.0.44：右侧独立播放速度；字段缺失时跟随左侧（升级后行为不变）。
+    v = DIConfigValue(cfg, file, @"FrameFPSRight");
+    self.frameFPSRight = v ? MIN(30, MAX(5, [v integerValue])) : self.frameFPSCompact;
+    v = DIConfigValue(cfg, file, @"FrameSpeedRight");
+    self.frameSpeedRight = v ? MIN(3.0, MAX(0.25, [v floatValue])) : self.frameSpeedCompact;
     v = DIConfigValue(cfg, file, @"FrameGroupCompact");
     self.frameGroupCompact = [v isKindOfClass:[NSString class]] ? v : nil;
     // 0.0.41：右侧可单独选组；字段缺失或空串表示跟随左侧（升级后行为不变）。
@@ -533,6 +541,11 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
           self.enabled, self.dim, self.hideCurtain,
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
+    DILog(@"frame playback left[fps=%ld(eff %ld) speed=%.2f] right[fps=%ld(eff %ld) speed=%.2f]",
+          (long)self.frameFPSCompact, (long)DIEffectiveFPS(self.frameFPSCompact, self.frameSpeedCompact),
+          self.frameSpeedCompact,
+          (long)self.frameFPSRight, (long)DIEffectiveFPS(self.frameFPSRight, self.frameSpeedRight),
+          self.frameSpeedRight);
     DILog(@"frame album compact=%d right=%d fps=%ld(eff %ld) speed=%.2f groupL=%@ groupR=%@",
           self.frameEnabledCompact, self.frameRightEnabled, (long)self.frameFPSCompact,
           (long)DIEffectiveFPS(self.frameFPSCompact, self.frameSpeedCompact), self.frameSpeedCompact,
@@ -1150,6 +1163,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 0.0.40：右侧音频是否也用逐帧图（面板开关，默认开）。
     BOOL rightEnabled = enabled && st.frameRightEnabled;
     NSInteger fps = DIEffectiveFPS(st.frameFPSCompact, st.frameSpeedCompact);
+    NSInteger fpsRight = DIEffectiveFPS(st.frameFPSRight, st.frameSpeedRight);
     // 0.0.41：左右各选一组；右侧未单独选（空串/字段缺失）时跟随左侧，升级后行为不变。
     NSString *dir = DIFrameActiveDir(st.frameGroupCompact);
     NSString *wantR = st.frameGroupRight.length ? st.frameGroupRight : st.frameGroupCompact;
@@ -1396,7 +1410,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         animRight.backgroundColor = [UIColor clearColor];
         animRight.layer.cornerRadius = MIN(rt.size.width, rt.size.height) * 0.22f;
         [container bringSubviewToFront:animRight];
-        DIActivateFrameLayer(clipR, animRight, dirRight, fps, MAX(rt.size.width, rt.size.height));
+        DIActivateFrameLayer(clipR, animRight, dirRight, fpsRight, MAX(rt.size.width, rt.size.height));
     }
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
