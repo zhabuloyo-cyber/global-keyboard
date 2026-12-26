@@ -42,6 +42,7 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 - (void)refreshFromPrefs;   // 设置改动后调用：重选视频源
 - (void)detach;             // 总开关关闭：移除视频层
 - (void)pause;              // 键盘收起：暂停解码
+- (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到新面板
 @end
 
 static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
@@ -65,9 +66,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     self = [super init];
     if (self) {
         [self selectVideoSource];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(videoDidEnd:)
-                                                     name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+        // 循环播放通知在首次真正创建 AVPlayerItem 时注册，避免重复回调
         // 监听设置面板的改动通知（跨进程 Darwin 通知）
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
@@ -149,60 +148,71 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     NSLog(@"%@ DETACHED (disabled)", kVideoLog);
 }
 
+// 把已有的视频 layer 迁移到新面板：不重建 AVPlayer、不重新打开文件、不重新解码。
+// 键盘每次弹出会生成新的 UIKBKeyplaneView，走这里只需几次 CALayer 操作（主线程 <1ms）。
+- (void)attachToPlane:(UIKBKeyplaneView *)plane {
+    if (!plane || !self.playerLayer || !self.player) return;
+    [self.playerLayer removeFromSuperlayer];
+    self.playerLayer.frame = plane.bounds;
+    plane.backgroundColor = [UIColor clearColor];
+    [plane.layer insertSublayer:self.playerLayer atIndex:0];
+    self.attachedPlane = plane;
+    if (self.player.rate == 0) [self.player play];
+}
+
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane {
     if (!plane) return;
-    // 【性能关键】最轻量的早退放最前面：已挂载就不再读配置、不碰磁盘、不查 bounds。
-    // 原实现每次 layoutSubviews / 按键都会走 GKPrefsReadEnabled()（读剪贴板 + JSON + 磁盘），
-    // 造成输入卡顿；缓存 + 早退后这些高频调用只剩一次指针比较。
+
+    // 1) 已挂在当前面板：只校正 frame / 恢复播放，零开销
     if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
-        if (self.player && self.player.rate == 0) [self.player play];  // 键盘重新出现时恢复
+        if (!CGRectEqualToRect(self.playerLayer.frame, plane.bounds))
+            self.playerLayer.frame = plane.bounds;
+        if (self.player && self.player.rate == 0) [self.player play];
         return;
     }
-    if (!GKPrefsReadEnabled()) {
-        [self detach];
+
+    // 2) 播放器已存在但换了新面板（每次弹出键盘走这里）：只迁移 layer，零解码。
+    //    这是「每次弹出键盘都卡顿」的根治点：旧实现每次都重建 AVPlayer/AVPlayerItem。
+    if (self.playerLayer && self.player) {
+        [self attachToPlane:plane];
         return;
     }
-    if (self.loading) return;
+
+    // 3) 首次：异步创建播放器，完全避开键盘弹出动画的主线程
+    if (self.loading || !self.videoReady || !self.videoPath) return;
+    if (!GKPrefsReadEnabled()) return;   // 只在首次读一次配置（已带进程内缓存）
     if (plane.bounds.size.width < 100 || plane.bounds.size.height < 80) return;
-    if (!self.videoReady || !self.videoPath) return;  // 预热未完成，下次布局再试，绝不阻塞当前帧
 
     self.loading = YES;
+    self.attachedPlane = plane;   // weak，面板销毁自动置 nil
     NSString *path = self.videoPath;
-    NSLog(@"%@ found plane %@, attaching video", kVideoLog, NSStringFromCGRect(plane.frame));
+    __weak typeof(self) weakSelf = self;
 
-    NSURL *url = [NSURL fileURLWithPath:path];
-    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
-    AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
-    player.volume = 0.0;
-    player.allowsExternalPlayback = NO;
-
-    AVPlayerLayer *layer = [AVPlayerLayer playerLayerWithPlayer:player];
-    layer.frame = plane.bounds;
-    layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
-    layer.masksToBounds = YES;
-    layer.zPosition = -1000;
-
-    [self.playerLayer removeFromSuperlayer];
-    if (self.player) {
-        [self.player pause];
-        [[NSNotificationCenter defaultCenter] removeObserver:self name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
-    }
-
-    plane.backgroundColor = [UIColor clearColor];
-    [plane.layer insertSublayer:layer atIndex:0];
-
-    self.player = player;
-    self.playerLayer = layer;
-    self.attachedPlane = plane;
-    self.loading = NO;
-
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(videoDidEnd:)
-                                                 name:AVPlayerItemDidPlayToEndTimeNotification
-                                               object:item];
-    [player play];
-    NSLog(@"%@ VIDEO_ATTACHED plane=%@ layer=%@ playing=YES", kVideoLog,
-          NSStringFromCGRect(plane.frame), NSStringFromCGRect(layer.frame));
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        // AVPlayerItem 初始化会同步探测文件并建立解码管线，放后台做
+        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:path]];
+        AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
+        player.volume = 0.0;
+        player.allowsExternalPlayback = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            AVPlayerLayer *layer = [AVPlayerLayer playerLayerWithPlayer:player];
+            layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+            layer.masksToBounds = YES;
+            layer.zPosition = -1000;
+            self.player = player;
+            self.playerLayer = layer;
+            self.loading = NO;
+            [[NSNotificationCenter defaultCenter] addObserver:self
+                                                     selector:@selector(videoDidEnd:)
+                                                         name:AVPlayerItemDidPlayToEndTimeNotification
+                                                       object:item];
+            UIKBKeyplaneView *cur = self.attachedPlane;
+            if (cur) [self attachToPlane:cur];
+            NSLog(@"%@ VIDEO_READY (async, player reused from now on)", kVideoLog);
+        });
+    });
 }
 
 - (void)videoDidEnd:(NSNotification *)n {
@@ -247,7 +257,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     NSLog(@"%@ loaded (global keyboard background, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
-    // 主线程 hook 只做轻量早退 / 创建 AVPlayerLayer；键盘收起时暂停播放。
+    // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         [[GKVideoBG shared] selectVideoSource];
     });
