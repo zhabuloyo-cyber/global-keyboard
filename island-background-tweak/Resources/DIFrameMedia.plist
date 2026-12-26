@@ -10,7 +10,7 @@
 			<key>label</key>
 			<string>逐帧图素材</string>
 			<key>footerText</key>
-			<string>用逐帧 PNG 序列代替紧凑岛的专辑封面。每个子文件夹是一组，按文件名顺序循环播放。</string>
+			<string>用逐帧 PNG 序列代替紧凑岛的专辑封面，也可同时替换右侧的音频波形。每个子文件夹是一组，按文件名顺序循环播放。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -21,6 +21,22 @@
 			<string>逐帧图代替专辑封面</string>
 			<key>default</key>
 			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>开启后，紧凑岛右侧原本跳动的音频波形也显示同一组逐帧图，左右画面同步；关闭则只替换左侧专辑封面。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>FrameRightEnabled</string>
+			<key>label</key>
+			<string>右侧音频也用逐帧图</string>
+			<key>default</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>

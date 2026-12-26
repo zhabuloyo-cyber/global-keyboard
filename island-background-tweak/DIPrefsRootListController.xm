@@ -491,6 +491,7 @@ static UIImage * DIRowIcon(NSString *name) {
     if ([key isEqualToString:@"Enabled"] || [key isEqualToString:@"DimAlpha"] ||
         [key isEqualToString:@"HideCurtain"] ||
         [key isEqualToString:@"FrameEnabledCompact"] ||
+        [key isEqualToString:@"FrameRightEnabled"] ||
         [key isEqualToString:@"FrameFPSCompact"] ||
         [key isEqualToString:@"FrameSpeedCompact"] ||
         [key isEqualToString:@"FrameCompactScale"] || [key isEqualToString:@"FrameCompactOffsetX"] ||

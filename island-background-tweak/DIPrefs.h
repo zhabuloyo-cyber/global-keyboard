@@ -14,7 +14,7 @@
 //
 //  配置字段： Enabled / DimAlpha / HideCurtain
 //            / {Mode,ImageB64,ImageName,ImageToken,VideoB64,VideoName,VideoToken}{Compact,Expanded}
-//            / FrameEnabledCompact / FrameFPSCompact / FrameSpeedCompact
+//            / FrameEnabledCompact / FrameRightEnabled / FrameFPSCompact / FrameSpeedCompact
 //            / FrameGroupCompact / FrameCompact{Scale,OffsetX,OffsetY}
 //  逐帧图只作用于紧凑岛；专属字段缺失时 SpringBoard 回退到旧全局字段。
 //  Mode = image | video | default，决定当前显示哪个素材（选中什么就是什么）。

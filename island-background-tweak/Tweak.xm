@@ -18,6 +18,7 @@
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
 //               / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
+//               / FrameRightEnabled (紧凑岛右侧音频波形也用逐帧图)
 //               / FrameSpeed{Compact,Expanded} (速度倍率，实际 fps = 帧率 × 倍率)
 //               / FrameGroup{Compact,Expanded}
 //               / Frame{Compact,Expand}{Scale,OffsetX,OffsetY} (逐帧图层位置微调)
@@ -68,7 +69,11 @@ static NSInteger const kDIDimTag = 0x44494233; // 'DIB3' 暗化遮罩
 // 每个子文件夹 = 一组 PNG 序列。插件按文件名顺序循环播放选中那一组，
 // 叠加在系统专辑封面位置代替它。
 static NSString * const kDIFrameRoot = @"/var/mobile/Library/IslandBackground/frames";
-static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 逐帧动画层
+static NSInteger const kDIFrameTag = 0x44494631; // 'DIF1' 左侧逐帧动画层（代替专辑封面）
+// 0.0.40：紧凑岛右侧「音频波形」也是一个 22x22 的 accessory portal，
+// 由 SpringBoard 侧叠加第二层逐帧图替换。两层共用同一个 DIFrameClip 的帧序列与
+// CADisplayLink，画面同步、不额外解码、不额外占一个 displayLink。
+static NSInteger const kDIFrameRightTag = 0x44494632; // 'DIF2' 右侧逐帧动画层
 // generalPasteboard 会被设备上其它进程周期性覆写，配置同时落一份共享文件兜底。
 static NSString * const kDISharedDirPath  = @"/var/mobile/Library/IslandBackground/shared";
 static NSString * DIFrameDir(void) {
@@ -214,6 +219,7 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) CGFloat dim;
 @property (nonatomic) BOOL hideCurtain;
 @property (nonatomic) BOOL frameEnabledCompact;      // 逐帧图代替专辑封面（仅紧凑岛）
+@property (nonatomic) BOOL frameRightEnabled;        // 0.0.40：右侧音频波形也用逐帧图
 @property (nonatomic) NSInteger frameFPSCompact;
 @property (nonatomic) CGFloat frameSpeedCompact;      // 实际 fps = 帧率 × 倍率
 @property (nonatomic, copy) NSString *frameGroupCompact;    // 子文件夹（组）名
@@ -395,6 +401,9 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     // 逐帧专辑图（仅紧凑岛）：开关 / 帧率 / 速度 / 组 / 位置微调。
     v = DIConfigValue(cfg, file, @"FrameEnabledCompact");
     self.frameEnabledCompact = v ? [v boolValue] : NO;
+    // 0.0.40：右侧音频逐帧替换默认开（升级后直接生效），面板可单独关闭。
+    v = DIConfigValue(cfg, file, @"FrameRightEnabled");
+    self.frameRightEnabled = v ? [v boolValue] : YES;
     v = DIConfigValue(cfg, file, @"FrameFPSCompact");
     self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
     v = DIConfigValue(cfg, file, @"FrameSpeedCompact");
@@ -660,6 +669,8 @@ static const char kDIFrameClipKey = 0;
 
 @interface DIFrameClip : NSObject
 @property (nonatomic, weak) UIView *animView;
+// 0.0.40：同一帧序列的其它输出层（紧凑岛右侧音频位置），弱引用，随视图释放自动消失。
+@property (nonatomic, strong) NSHashTable<UIView *> *outputs;
 @property (nonatomic, weak) UIView *albumView;
 @property (nonatomic) CGFloat savedAlpha;
 @property (nonatomic) BOOL albumHidden;
@@ -680,6 +691,8 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic) NSTimeInterval lastLoadTime;
 @property (nonatomic) NSTimeInterval reapSince;    // 0.0.35：层级临时重建的宽限起点
 - (void)loadAsync:(CGFloat)maxSide;
+- (void)addOutput:(UIView *)view;
+- (void)applyImage:(UIImage *)image;
 - (void)start;
 - (void)stop;
 - (void)hideAlbums:(NSArray<UIView *> *)views;
@@ -775,6 +788,23 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
 }
 
 @implementation DIFrameClip
+// 0.0.40：一个 clip 驱动多个逐帧层（左侧封面 + 右侧音频），共用同一帧数组与 index。
+- (void)addOutput:(UIView *)view {
+    if (!view) return;
+    if (!self.outputs) self.outputs = [NSHashTable weakObjectsHashTable];
+    [self.outputs addObject:view];
+    NSUInteger n = self.frames.count;
+    if (n && self.index < n) ((UIImageView *)view).image = self.frames[self.index];
+}
+- (void)applyImage:(UIImage *)image {
+    if (!image) return;
+    UIView *a = self.animView;
+    if (a && !a.hidden && a.superview) ((UIImageView *)a).image = image;
+    for (UIView *v in [self.outputs allObjects] ?: @[]) {
+        if (!v || v.hidden || !v.superview) continue;
+        ((UIImageView *)v).image = image;
+    }
+}
 - (void)loadAsync:(CGFloat)maxSide {
     NSString *key = DIFrameCacheKey(self.dir, self.signature, maxSide);
     NSArray *cached = [DIFrameCache() objectForKey:key];
@@ -783,7 +813,7 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
         self.frames = cached;
         self.index = 0;
         self.lastStamp = 0;           // 下一帧立即刷新，不等一个 fps 间隔
-        if (self.animView) ((UIImageView *)self.animView).image = cached[0];
+        [self applyImage:cached[0]];
         DILog(@"frame sequence cache hit %@: %lu frames", self.dir, (unsigned long)cached.count);
         return;
     }
@@ -804,7 +834,7 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
             c.frames = imgs;
             c.index = 0;
             c.lastStamp = 0;
-            if (imgs.count && c.animView) ((UIImageView *)c.animView).image = imgs[0];
+            if (imgs.count) [c applyImage:imgs[0]];
             DILog(@"frame sequence loaded %@: %lu frames fps=%.1f", c.dir,
                   (unsigned long)imgs.count, c.fps);
         });
@@ -812,7 +842,15 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
 }
 - (void)tick:(CADisplayLink *)link {
     NSUInteger n = self.frames.count;
-    if (n == 0 || !self.animView || self.animView.hidden || !self.animView.superview) return;
+    if (n == 0) return;
+    UIView *a = self.animView;
+    BOOL visible = (a && !a.hidden && a.superview);
+    if (!visible) {
+        for (UIView *v in [self.outputs allObjects] ?: @[]) {
+            if (v && !v.hidden && v.superview) { visible = YES; break; }
+        }
+    }
+    if (!visible) return;
     CGFloat fps = (isfinite(self.fps) && self.fps >= 1.0f) ? MIN(60.0f, self.fps) : 30.0f;
     NSTimeInterval iv = 1.0 / (double)fps;
     NSTimeInterval now = link.timestamp;
@@ -831,7 +869,7 @@ static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS) {
     if (adv > (NSInteger)n) adv = (NSInteger)n;
     self.stepCarry = carry;
     self.index = (self.index + (NSUInteger)adv) % n;
-    ((UIImageView *)self.animView).image = self.frames[self.index];
+    [self applyImage:self.frames[self.index]];
 }
 - (void)start {
     if (self.link) return;
@@ -920,7 +958,9 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
         UIView *v = item[0];
         NSInteger depth = [item[1] integerValue];
         if (depth > 10) continue;
-        if (v.tag == kDIFrameTag) continue;   // 跳过我们自己叠加的逐帧层
+        // 跳过我们自己叠加的逐帧层：右侧层也是带 image 的方形 UIImageView，
+        // 不排除会被 isSquareImage 当成系统 accessory 收进候选里自我隐藏。
+        if (v.tag == kDIFrameTag || v.tag == kDIFrameRightTag) continue;
         NSString *cn = NSStringFromClass([v class]);
         BOOL isPortal = portalCls && [v isKindOfClass:portalCls];
         BOOL isAccessory = DIClassNameHas(cn, @[@"Accessory", @"Portal"]);
@@ -957,7 +997,8 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                     NSInteger score = isPortal ? 3 : (isAccessory ? 2 : (isArtwork ? 1 : 0));
                     CGFloat area = r.size.width * r.size.height;
                     // 只隐藏岛左侧封面区：探针实测紧凑态右侧 169.33,15.33,22,22
-                    // 还有一个 accessory，压它会把波形/状态图标一起弄没。
+                    // 右侧另有一个 accessory（音频波形/状态图标），左侧 hide 不碰它；
+                    // 0.0.40 起由右侧逐帧层单独定位并隐藏，见 rightHides。
                     // 语义明确的封面都压；裸 UIImageView（可能是小图标）额外要求
                     // 落在左侧且够大；任何候选尺寸不得超过半个岛宽，避免压掉整个内容区。
                     BOOL leftSide = (r.origin.x <= cw * 0.75 && r.origin.x >= -cw * 0.6);
@@ -967,9 +1008,16 @@ static void DICollectAlbumViewsIn(UIView *root, UIView *container,
                     BOOL hide = leftSide && saneSize &&
                                 ((score >= 2) || (score == 1 && area >= 100) ||
                                  (isSquareImage && area >= 400));
+                    // 0.0.40：右侧「音频波形」也是一组 accessory/portal（实测紧凑态
+                    // 169.33,15.33,22,22，展开态 355.33,87,22,22）。单独标记出来，
+                    // 供右侧逐帧层定位与隐藏；左侧 hide 逻辑继续只管封面区。
+                    BOOL rightSide = (cw > 8 &&
+                                      (r.origin.x + r.size.width / 2.0f) >= cw * 0.6f &&
+                                      r.size.width <= cw * 0.5f && r.size.height <= ch * 0.9f);
                     [out addObject:@{@"v": v, @"r": [NSValue valueWithCGRect:r],
                                      @"score": @(score), @"inside": @(inside),
-                                     @"hide": @(hide), @"area": @(area)}];
+                                     @"hide": @(hide), @"right": @(rightSide),
+                                     @"area": @(area)}];
                 }
             }
         }
@@ -1020,6 +1068,13 @@ static CGRect DIFallbackAlbumFrame(UIView *container, DIIslandKind cur) {
         : MIN(MAX(18.0f, cs.height * 0.42f), 32.0f);
     return CGRectMake(8.0f, (cs.height - side) / 2.0f, side, side);
 }
+// 0.0.40：找不到右侧波形 portal 时的兜底位置（岛右侧 22x22 音频指示区）。
+static CGRect DIFallbackRightFrame(UIView *container, DIIslandKind cur) {
+    (void)cur;
+    CGSize cs = container.bounds.size;
+    CGFloat side = MIN(MAX(16.0f, cs.height * 0.42f), 30.0f);
+    return CGRectMake(MAX(0.0f, cs.width - side - 8.0f), (cs.height - side) / 2.0f, side, side);
+}
 
 // 每次调用都做一次「自愈」：打开文件夹等操作会让 SpringBoard 重建岛的内容层级、
 // 恢复封面的 alpha、后加视图盖住逐帧层，而容器本身不一定触发 layoutSubviews，
@@ -1040,11 +1095,15 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         DIFrameClip *c = a ? objc_getAssociatedObject(a, &kDIFrameClipKey) : nil;
         if (c) { [c stop]; [c restoreAlbum]; c.albumView = nil; c.frames = nil; }
         if (a) { a.hidden = YES; a.frame = DIFallbackAlbumFrame(container, cur); }
+        UIView *ra = [container viewWithTag:kDIFrameRightTag];
+        if (ra) { ra.hidden = YES; ra.frame = DIFallbackRightFrame(container, cur); }
         return;
     }
     DIState *st = [DIState shared];
     NSString *sfx = DISuffix(cur);
     BOOL enabled = st.enabled && st.frameEnabledCompact;
+    // 0.0.40：右侧音频是否也用逐帧图（面板开关，默认开）。
+    BOOL rightEnabled = enabled && st.frameRightEnabled;
     NSInteger fps = DIEffectiveFPS(st.frameFPSCompact, st.frameSpeedCompact);
     NSString *want = st.frameGroupCompact;
     NSString *dir = DIFrameActiveDir(want);
@@ -1097,7 +1156,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 岛里可能有多个封面视图，全部隐藏，避免漏掉一个。
     NSMutableArray<UIView *> *hideViews = [NSMutableArray array];
     for (NSDictionary *info in infos) {
-        if (hideViews.count >= 8) break;
+        if (hideViews.count >= 12) break;
         if (![info[@"hide"] boolValue]) continue;
         if (cur == DIIslandCompact && ![info[@"inside"] boolValue]) continue;
         UIView *v = info[@"v"];
@@ -1105,10 +1164,45 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     }
     if (primary && album && ![hideViews containsObject:album]) [hideViews addObject:album];
 
+    // 0.0.40：定位紧凑岛右侧音频波形区（22x22 的 accessory/portal 组）。
+    // 只认完整落在岛内的右侧候选，取语义最强、面积最大的一个做定位基准，
+    // 再把与它重合的整组嵌套视图一起压成 alpha=0，避免跨进程波形残留。
+    NSDictionary *rightInfo = nil;
+    NSMutableArray<UIView *> *rightHides = [NSMutableArray array];
+    if (rightEnabled) {
+        for (NSDictionary *info in infos) {
+            if (![info[@"right"] boolValue]) continue;
+            if (cur == DIIslandCompact && ![info[@"inside"] boolValue]) continue;
+            CGRect ir = [info[@"r"] CGRectValue];
+            if (ir.size.width < 8 || ir.size.height < 8) continue;
+            if (!rightInfo ||
+                [info[@"score"] integerValue] > [rightInfo[@"score"] integerValue] ||
+                ([info[@"score"] integerValue] == [rightInfo[@"score"] integerValue] &&
+                 [info[@"area"] floatValue] > [rightInfo[@"area"] floatValue])) rightInfo = info;
+        }
+        if (rightInfo) {
+            CGRect rr0 = [rightInfo[@"r"] CGRectValue];
+            for (NSDictionary *info in infos) {
+                if (![info[@"right"] boolValue] || rightHides.count >= 6) continue;
+                if (cur == DIIslandCompact && ![info[@"inside"] boolValue]) continue;
+                CGRect ir = [info[@"r"] CGRectValue];
+                if (fabs(ir.origin.x - rr0.origin.x) > 6 || fabs(ir.origin.y - rr0.origin.y) > 6 ||
+                    fabs(ir.size.width - rr0.size.width) > 6 ||
+                    fabs(ir.size.height - rr0.size.height) > 6) continue;
+                UIView *v = info[@"v"];
+                if (v && ![rightHides containsObject:v]) [rightHides addObject:v];
+            }
+            for (UIView *v in rightHides)
+                if (![hideViews containsObject:v]) [hideViews addObject:v];
+        }
+    }
+
     if (!enabled) {
         if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
         // 保留视图但把坐标复位，下次打开紧凑逐帧时不会从上一种形态的位置冒出来。
         if (anim) { anim.hidden = YES; anim.frame = DIFallbackAlbumFrame(container, cur); }
+        UIView *ar = [container viewWithTag:kDIFrameRightTag];
+        if (ar) { ar.hidden = YES; ar.frame = DIFallbackRightFrame(container, cur); }
         return;
     }
 
@@ -1119,7 +1213,16 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         (container.bounds.size.width < 8.0f || container.bounds.size.height < 8.0f)) {
         if (clip) [clip stop];
         if (anim) anim.hidden = YES;
+        UIView *ar = [container viewWithTag:kDIFrameRightTag];
+        if (ar) ar.hidden = YES;
         return;
+    }
+
+    // 右侧开关单独关闭时只收起右侧层，左侧封面替换继续照常工作。
+    UIView *animRight = [container viewWithTag:kDIFrameRightTag];
+    if (!rightEnabled && animRight) {
+        animRight.hidden = YES;
+        animRight.frame = DIFallbackRightFrame(container, cur);
     }
 
     if (!anim) {
@@ -1202,6 +1305,48 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
         clip.lastLoadTime = now;
         [clip loadAsync:side];
     }
+    // 0.0.40：紧凑岛右侧「音频波形」也换成同组逐帧图。
+    // 右侧层与左侧层共用一个 clip：同一份已解码帧、同一个 CADisplayLink 和 index，
+    // 左右画面严格同步，也不会多一次 PNG 解码或多线程开销。
+    if (rightEnabled) {
+        if (!animRight) {
+            animRight = [[UIImageView alloc] initWithFrame:CGRectZero];
+            animRight.tag = kDIFrameRightTag;
+            ((UIImageView *)animRight).contentMode = UIViewContentModeScaleAspectFill;
+            animRight.clipsToBounds = YES;
+            animRight.userInteractionEnabled = NO;
+            animRight.backgroundColor = [UIColor clearColor];
+            [container addSubview:animRight];
+            DILog(@"frame animator attached (right audio) to %@", [container class]);
+        } else if (animRight.superview != container) {
+            [container addSubview:animRight];   // 系统层级重建把层挪走时挂回容器
+        }
+        CGRect rr = rightInfo ? [rightInfo[@"r"] CGRectValue] : CGRectZero;
+        BOOL rv = (rr.size.width >= 6 && rr.size.height >= 6 &&
+                   isfinite(rr.origin.x) && isfinite(rr.origin.y));
+        BOOL rin = (rv && rr.origin.x >= -2 && rr.origin.y >= -2 &&
+                    rr.origin.x + rr.size.width <= container.bounds.size.width + 2 &&
+                    rr.origin.y + rr.size.height <= container.bounds.size.height + 2);
+        if (!rv || (cur == DIIslandCompact && !rin)) rr = DIFallbackRightFrame(container, cur);
+        // 与左侧共用三滑块：以右侧波形中心为锚缩放后平移，再严格夹回 container.bounds。
+        CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
+        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameCompactScale));
+        CGPoint ctr = CGPointMake(rr.origin.x + rr.size.width / 2.0f,
+                                  rr.origin.y + rr.size.height / 2.0f);
+        CGFloat rw = MIN(rr.size.width * k, cw), rh = MIN(rr.size.height * k, ch);
+        CGRect rt = CGRectMake(ctr.x - rw / 2.0f + st.frameCompactOffsetX,
+                               ctr.y - rh / 2.0f + st.frameCompactOffsetY, rw, rh);
+        rt.origin.x = MIN(MAX(rt.origin.x, 0), cw - rt.size.width);
+        rt.origin.y = MIN(MAX(rt.origin.y, 0), ch - rt.size.height);
+        animRight.frame = rt;
+        animRight.hidden = NO;
+        animRight.opaque = NO;
+        animRight.backgroundColor = [UIColor clearColor];
+        animRight.layer.cornerRadius = MIN(rt.size.width, rt.size.height) * 0.22f;
+        [container bringSubviewToFront:animRight];
+        [clip addOutput:animRight];
+    }
+
     [clip start];
 
     if (healed) {
@@ -1400,7 +1545,7 @@ static void DIKeepAliveTick(void) {
 // 而且容器自身不触发 layoutSubviews，必须在这里安排一次异步复活。
 - (void)didAddSubview:(UIView *)subview {
     %orig;
-    if (subview.tag != kDIFrameTag) DIScheduleFrameRefresh();
+    if (subview.tag != kDIFrameTag && subview.tag != kDIFrameRightTag) DIScheduleFrameRefresh();
 }
 
 - (void)willRemoveSubview:(UIView *)subview {
@@ -1408,6 +1553,9 @@ static void DIKeepAliveTick(void) {
     if (subview.tag == kDIFrameTag) {
         DIFrameClip *c = objc_getAssociatedObject(subview, &kDIFrameClipKey);
         [c stop];
+    } else if (subview.tag == kDIFrameRightTag) {
+        // 右侧层只是同一个 clip 的额外输出，clip 由左侧层主导，不在这里停。
+        DIScheduleFrameRefresh();
     } else {
         DIScheduleFrameRefresh();
     }
