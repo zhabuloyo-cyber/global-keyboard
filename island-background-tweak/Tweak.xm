@@ -233,6 +233,10 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) CGFloat frameExpandScale;
 @property (nonatomic) CGFloat frameExpandOffsetX;
 @property (nonatomic) CGFloat frameExpandOffsetY;
+// 0.0.28：紧凑岛逐帧图层的位置微调（面板三个滑块，目视对齐用）。
+@property (nonatomic) CGFloat frameCompactScale;
+@property (nonatomic) CGFloat frameCompactOffsetX;
+@property (nonatomic) CGFloat frameCompactOffsetY;
 @property (nonatomic, strong) DIIslandConfig *compact;
 @property (nonatomic, strong) DIIslandConfig *expanded;
 + (instancetype)shared;
@@ -428,6 +432,13 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameExpandOffsetX = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
     v = DIConfigValue(cfg, file, @"FrameExpandOffsetY");
     self.frameExpandOffsetY = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
+    // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调，默认 1 倍、不偏移。
+    v = DIConfigValue(cfg, file, @"FrameCompactScale");
+    self.frameCompactScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
+    v = DIConfigValue(cfg, file, @"FrameCompactOffsetX");
+    self.frameCompactOffsetX = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
+    v = DIConfigValue(cfg, file, @"FrameCompactOffsetY");
+    self.frameCompactOffsetY = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
 
     // 旧全局字段（升级兼容）：专属字段缺失时两个岛都用它
     NSString *legacyMode = DIConfigValue(cfg, file, @"Mode");
@@ -1135,6 +1146,20 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // 0.0.23：展开态大封面由 MediaRemoteUI 远端接管，0.0.19 的放大/偏移三个参数
     // 彻底停用。用户曾把 FrameExpandScale 调到 2.89，会叠出 75x75 错位方块；
     // 这里即便远端心跳暂时没到，也只用原始封面 rect，绝不再放大或平移。
+    // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调（面板三滑块）。
+    // 以封面 rect 中心为锚缩放后平移，再夹回 container.bounds，避免调出岛外。
+    if (cur == DIIslandCompact) {
+        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameCompactScale));
+        CGPoint ctr = CGPointMake(r.origin.x + r.size.width / 2.0f,
+                                  r.origin.y + r.size.height / 2.0f);
+        CGFloat w = r.size.width * k, h = r.size.height * k;
+        CGRect t = CGRectMake(ctr.x - w / 2.0f + st.frameCompactOffsetX,
+                              ctr.y - h / 2.0f + st.frameCompactOffsetY, w, h);
+        CGFloat cw = container.bounds.size.width, ch = container.bounds.size.height;
+        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
+        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
+        r = t;
+    }
     anim.frame = r;
     anim.hidden = NO;
     anim.opaque = NO;
@@ -1644,28 +1669,46 @@ static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob) {
     return imgs;
 }
 
-// 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用，
-// 不再让「展开后主线程解码 N 张 PNG」成为显示延迟。blob 长度作廉价签名，
-// 换组 / 换帧由 Darwin 通知触发重新预热。
+// 0.0.28：frames.bin 变化签名（长度 + 修改时间）。SpringBoard 的 DIPublishFrameBlob
+// 是后台异步解码再写文件，Darwin 通知到达时远端读到的往往还是旧组 blob；
+// 只靠通知刷新预热缓存会永久停在旧组，必须按文件签名主动检测。
+static NSString * DIFrameBlobSignature(void) {
+    NSDictionary *a = [[NSFileManager defaultManager]
+        attributesOfItemAtPath:DISharedPath(@"frames.bin") error:nil];
+    if (!a) return nil;
+    return [NSString stringWithFormat:@"%lld_%.3f",
+            [a[NSFileSize] longLongValue],
+            [a[NSFileModificationDate] timeIntervalSinceReferenceDate]];
+}
+// 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用。
 static NSArray<UIImage *> *sDIRemotePreloaded = nil;
 static NSUInteger sDIRemotePreloadedLen = 0;
+static NSString *sDIRemoteBlobSig = nil;
+static void DIRemoteTick(void);
 static void DIRemotePreloadFrames(void) {
     NSData *blob = DISharedData(@"frames.bin");
     if (!blob) return;
+    NSString *sig = DIFrameBlobSignature();
     NSUInteger len = blob.length;
-    if (sDIRemotePreloaded && sDIRemotePreloadedLen == len) return;
+    if (sDIRemotePreloaded && sDIRemotePreloadedLen == len &&
+        sig && [sig isEqualToString:sDIRemoteBlobSig]) return;
+    sDIRemoteBlobSig = [sig copy];   // 同步记录，异步解码期间文件再变也能被 tick 发现
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSArray *imgs = DIRemoteDecodeBlob(blob);
         dispatch_async(dispatch_get_main_queue(), ^{
             sDIRemotePreloaded = imgs;
             sDIRemotePreloadedLen = len;
-            DILog(@"remote frames preloaded %lu frames %lu bytes",
-                  (unsigned long)imgs.count, (unsigned long)len);
+            DILog(@"remote frames preloaded %lu frames %lu bytes sig=%@",
+                  (unsigned long)imgs.count, (unsigned long)len, sDIRemoteBlobSig);
+            DIRemoteTick();   // 预热完成立刻给 clip 补帧，不等下一轮 0.2s
         });
     });
 }
 static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
-    if (sDIRemotePreloaded.count) return sDIRemotePreloaded;
+    NSString *sig = DIFrameBlobSignature();
+    // 命中缓存前必须校验当前 blob 签名，否则切组后永远返回旧组帧。
+    if (sDIRemotePreloaded.count && sig && [sig isEqualToString:sDIRemoteBlobSig])
+        return sDIRemotePreloaded;
     NSData *blob = DISharedData(@"frames.bin");
     if (!blob) {
         for (NSDictionary *item in [UIPasteboard generalPasteboard].items) {
@@ -1674,7 +1717,11 @@ static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
         }
     }
     NSArray *imgs = DIRemoteDecodeBlob(blob);
-    if (imgs.count) { sDIRemotePreloaded = imgs; sDIRemotePreloadedLen = blob.length; }
+    if (imgs.count) {
+        sDIRemotePreloaded = imgs;
+        sDIRemotePreloadedLen = blob.length;
+        sDIRemoteBlobSig = [sig copy];
+    }
     return imgs;
 }
 
@@ -1834,6 +1881,19 @@ static void DICollectMRUHosts(UIView *v, NSInteger depth, NSMutableArray *out) {
 }
 static void DIRemoteTick(void) {
     DIFrameClipReap();
+    // 0.0.28：SpringBoard 异步重打包完成后才落地新组 blob，这里主动检测并
+    // 强制所有 clip 丢弃旧帧序列，下一轮 attach 立即按新组重载。
+    NSString *bs = DIFrameBlobSignature();
+    if (bs && ![bs isEqualToString:sDIRemoteBlobSig]) {
+        sDIRemoteBlobSig = [bs copy];
+        sDIRemotePreloaded = nil;
+        sDIRemotePreloadedLen = 0;
+        DIRemotePreloadFrames();
+        for (DIFrameClip *c in [DIFrameClips() copy]) {
+            c.frames = nil; c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
+        }
+        DILog(@"remote frames blob changed, reload clips");
+    }
     sDIDiscoverVisits = 0;
     NSMutableArray *hosts = [NSMutableArray array];
     for (UIWindow *w in [UIApplication sharedApplication].windows)
@@ -1856,8 +1916,13 @@ static void DIRemoteSetup(void) {
     notify_register_dispatch([kDINotifyName UTF8String], &tok, dispatch_get_main_queue(), ^(int state) {
         [[DIState shared] reload];
         DIConsumeFrameSandboxToken();
-        sDIRemotePreloaded = nil;      // 换组 / 换帧后强制重新预热
-        DIRemotePreloadFrames();
+        // 0.0.28：通知到达时新组 blob 通常还没落地，这里只作废缓存与 clip，
+        // 由 tick 的 blob 签名检测在新文件写完后自动重预热，避免预热到旧组帧。
+        sDIRemotePreloaded = nil;
+        sDIRemotePreloadedLen = 0;
+        for (DIFrameClip *c in [DIFrameClips() copy]) {
+            c.frames = nil; c.dir = nil; c.signature = nil; c.lastLoadTime = 0;
+        }
         DIRemoteTick();
     });
     // 0.0.27：1.0s → 0.2s，展开动画期间能立即发现 host 并叠层；
@@ -1914,6 +1979,7 @@ static void DIRemoteSetup(void) {
         [st reload];
         DIRefreshVisible();
         DIKeepAliveTick();
+        DIScheduleFrameRefresh();   // 0.0.28：紧凑岛微调滑块拖动后立即重排逐帧层
         DIPublishFrameSandboxToken();
         DIPublishFrameBlob();
     });
