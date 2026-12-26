@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import "GKVideoData.h"
 #import "GKPrefs.h"
 
@@ -25,13 +26,28 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 
 @interface UIKBKeyplaneView : UIView
 - (void)setState:(int)state forKey:(id)key;
-- (void)hideKeyCaps:(BOOL)hide;              // v20@0:8B16 (实机 type encoding)
-- (void)drawContentsOfRenderers:(id)renderers;  // v24@0:8@16
+- (void)drawContentsOfRenderers:(id)renderers;   // v24@0:8@16（渲染兜底）
 @end
 
 @interface UIKBKeyView : UIView
-- (void)hideKeyCap:(BOOL)hide;               // v20@0:8B16
 @end
+
+// ===== 隐藏字母键白色键帽底块（v0.0.7，实机逐层 PNG 验证）=====
+// 每个 UIKBKeyView 有 3 个 _UIKBKeyViewLayer，contents 是 LA（灰度 + alpha）模板图，
+// 由系统渲染时用 tint 上色，所以看 RGB 无意义，要看 alpha 形状：
+//   L0  83% 不透明的整块圆角矩形  -> 白色键帽底块（要隐藏的就是它）
+//   L1  98% 透明                   -> 高亮/阴影层（保留）
+//   L2  93% 透明、中间是字形轮廓    -> 字母 glyph（必须保留）
+// v0.0.6 误用系统自带 hideKeyCaps:YES，实测它隐藏的正是 L2 字母层，
+// 造成「白块还在、字母消失」。正确做法：只把 L0 的 opacity 置 0，
+// 不调用 hideKeyCaps:/hideKeyCap:，也不改任何层的 hidden 状态。
+static inline void GKHideKeycapBackground(UIView *key) {
+    if (!key) return;
+    NSArray *subs = key.layer.sublayers;
+    if (subs.count < 1) return;
+    CALayer *cap = subs[0];
+    if (cap.opacity > 0.001) cap.opacity = 0.0;   // 早退：高频调用只剩一次浮点比较
+}
 
 #pragma mark - 视频背景管理器
 
@@ -237,34 +253,19 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 
 #pragma mark - Hook 键盘面板（self 即面板，实测唯一可行入口）
 
-// ===== 隐藏字母键白色底块（v0.0.6）=====
-// 实机结论（iPhone 14 Pro Max / iOS 16.2，Frida 逐层验证）：
-//   每个 UIKBKeyView 有 3 个 _UIKBKeyViewLayer 图片层，全尺寸、无 name 区分。
-//   调用系统自带 [UIKBKeyplaneView hideKeyCaps:YES] 后：
-//     - 每个键的第 3 个 layer.hidden = YES（白色键帽底块）
-//     - 前两个 layer 保持可见（字母 glyph 与前景）
-//     - UIKBSplitImageView 的第 3 张整层位图被隐藏
-//   [hideKeyCaps:NO] 可完整还原，状态不会被系统无故重置。
-// 因此直接复用系统语义，不自行猜测哪层是字母，避免误伤。
-
+// 渲染入口兜底：切换 keyplane / shift / 按键重绘后系统可能重建层或复位 opacity
 %hook UIKBKeyplaneView
-
-// 系统任何时候想把键帽显示回来，都强制改成隐藏
-- (void)hideKeyCaps:(BOOL)hide {
-    %orig(YES);
-}
-
-// 渲染入口兜底：切换 keyplane / shift / 按键重绘后再压一次
 - (void)drawContentsOfRenderers:(id)renderers {
     %orig;
-    [self hideKeyCaps:YES];
+    for (UIView *v in self.subviews) {
+        if ([v isKindOfClass:[UIKBKeyView class]]) GKHideKeycapBackground(v);
+    }
 }
 
 // 键盘视图进入 window —— 最早能拿到有效 bounds 的时机
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
-        [self hideKeyCaps:YES];      // 每次弹出键盘压一次，开销极小
         [[GKVideoBG shared] setupOnPlane:self];
     } else {
         [[GKVideoBG shared] pause];   // 键盘收起即停止解码
@@ -282,18 +283,18 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %hook UIKBKeyView
-// 长按弹出 / 状态切换时系统会调用 hideKeyCap:，强制保持键帽隐藏
-- (void)hideKeyCap:(BOOL)hide {
-    %orig(YES);
-}
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) [self hideKeyCap:YES];
+    if (self.window) GKHideKeycapBackground(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    GKHideKeycapBackground(self);
 }
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + keycap hidden, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (global keyboard background + keycap L0 hidden, warmup)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
