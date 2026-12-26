@@ -18,7 +18,9 @@
 //  设置面板字段：Enabled / DimAlpha / HideCurtain
 //               / Mode{Compact,Expanded} / ImagePath{...} / VideoPath{...} / VideoToken{...}
 //               / FrameEnabled{Compact,Expanded} / FrameFPS{Compact,Expanded}
+//               / FrameSpeed{Compact,Expanded} (速度倍率，实际 fps = 帧率 × 倍率)
 //               / FrameGroup{Compact,Expanded}
+//               / Frame{Compact,Expand}{Scale,OffsetX,OffsetY} (逐帧图层位置微调)
 //  逐帧专辑图：frames/紧凑岛/<组名>/、frames/展开岛/<组名>/，
 //  每个子文件夹是一组 PNG 序列，按文件名循环播放；FrameGroup* 选组，缺省用第一组。
 //  运行时定位 SBSystemApertureSceneElementAccessoryPortalView 并在其上叠加动画层代替封面。
@@ -226,10 +228,14 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @property (nonatomic) BOOL frameEnabledExpanded;
 @property (nonatomic) NSInteger frameFPSCompact;
 @property (nonatomic) NSInteger frameFPSExpanded;
+// 0.0.30：逐帧图速度倍率，实际 fps = 帧率 × 倍率（两个岛各自独立）。
+@property (nonatomic) CGFloat frameSpeedCompact;
+@property (nonatomic) CGFloat frameSpeedExpanded;
 @property (nonatomic, copy) NSString *frameGroupCompact;    // 子文件夹（组）名
 @property (nonatomic, copy) NSString *frameGroupExpanded;
-// 展开岛逐帧图位置微调：跨进程场景封面在 SpringBoard 侧没有可定位的 layer，
-// 由用户在设置面板目视对齐（倍率 / 水平偏移 / 垂直偏移）。
+// 展开岛逐帧图位置微调：0.0.30 起在 MediaRemoteUI 远端 DIRemoteAttach 里
+// 对真实封面 rect 生效（以封面中心为锚缩放 + 平移，再夹回 host.bounds）；
+// SpringBoard 侧的旧 0.0.19 放大层仍然停用，避免叠出错位方块。
 @property (nonatomic) CGFloat frameExpandScale;
 @property (nonatomic) CGFloat frameExpandOffsetX;
 @property (nonatomic) CGFloat frameExpandOffsetY;
@@ -248,6 +254,15 @@ static DIHostState * DIHostStateFor(UIView *host) {
 @end
 
 static void DIRefreshVisible(void);
+
+// 0.0.30：实际播放帧率 = 面板帧率 × 速度倍率。
+// CADisplayLink 最高只能跟屏幕刷新率，夹到 60 避免无效的空转 tick。
+static NSInteger DIEffectiveFPS(NSInteger base, CGFloat speed) {
+    CGFloat v = (CGFloat)base * speed;
+    if (!isfinite(v) || v < 1.0f) return 1;
+    NSInteger fps = (NSInteger)llround(v);
+    return MIN(60, MAX(1, fps));
+}
 
 static NSString * DICachePath(void) {
     NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
@@ -442,17 +457,22 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     self.frameFPSCompact = v ? MIN(30, MAX(5, [v integerValue])) : 12;
     v = DIConfigValue(cfg, file, @"FrameFPSExpanded");
     self.frameFPSExpanded = v ? MIN(30, MAX(5, [v integerValue])) : 12;
+    // 0.0.30：速度倍率 0.25x~3.0x，默认 1.0（不改变原有帧率行为）。
+    v = DIConfigValue(cfg, file, @"FrameSpeedCompact");
+    self.frameSpeedCompact = v ? MIN(3.0, MAX(0.25, [v floatValue])) : 1.0f;
+    v = DIConfigValue(cfg, file, @"FrameSpeedExpanded");
+    self.frameSpeedExpanded = v ? MIN(3.0, MAX(0.25, [v floatValue])) : 1.0f;
     v = DIConfigValue(cfg, file, @"FrameGroupCompact");
     self.frameGroupCompact = [v isKindOfClass:[NSString class]] ? v : nil;
     v = DIConfigValue(cfg, file, @"FrameGroupExpanded");
     self.frameGroupExpanded = [v isKindOfClass:[NSString class]] ? v : nil;
-    // 展开岛逐帧图微调：默认 1 倍、不偏移（与紧凑态封面定位一致）
-    v = DIConfigValue(cfg, file, @"FrameExpandScale");
-    self.frameExpandScale = v ? MIN(4.0, MAX(0.5, [v floatValue])) : 1.0f;
-    v = DIConfigValue(cfg, file, @"FrameExpandOffsetX");
-    self.frameExpandOffsetX = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
-    v = DIConfigValue(cfg, file, @"FrameExpandOffsetY");
-    self.frameExpandOffsetY = v ? MIN(160, MAX(-160, [v floatValue])) : 0.0f;
+    // 0.0.30：展开岛逐帧图大小 / 水平 / 垂直微调，与紧凑岛同量程，默认 1 倍不偏移。
+    v = DIConfigValue(cfg, file, @"FrameExpandedScale");
+    self.frameExpandScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
+    v = DIConfigValue(cfg, file, @"FrameExpandedOffsetX");
+    self.frameExpandOffsetX = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
+    v = DIConfigValue(cfg, file, @"FrameExpandedOffsetY");
+    self.frameExpandOffsetY = v ? MIN(80, MAX(-80, [v floatValue])) : 0.0f;
     // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调，默认 1 倍、不偏移。
     v = DIConfigValue(cfg, file, @"FrameCompactScale");
     self.frameCompactScale = v ? MIN(2.0, MAX(0.5, [v floatValue])) : 1.0f;
@@ -559,9 +579,16 @@ static NSHashTable<UIView *> * DIBackgroundViews(void) {
     DILog(@"reload enabled=%d dim=%.2f curtain=%d compact[mode=%@ video=%@] expanded[mode=%@ video=%@]",
           self.enabled, self.dim, self.hideCurtain,
           self.compact.mode, self.compact.videoPath, self.expanded.mode, self.expanded.videoPath);
-    DILog(@"frame album compact=%d fps=%ld group=%@ | expanded=%d fps=%ld group=%@",
-          self.frameEnabledCompact, (long)self.frameFPSCompact, self.frameGroupCompact ?: @"(auto)",
-          self.frameEnabledExpanded, (long)self.frameFPSExpanded, self.frameGroupExpanded ?: @"(auto)");
+    DILog(@"frame album compact=%d fps=%ld(eff %ld) speed=%.2f group=%@ | expanded=%d fps=%ld(eff %ld) speed=%.2f group=%@",
+          self.frameEnabledCompact, (long)self.frameFPSCompact,
+          (long)DIEffectiveFPS(self.frameFPSCompact, self.frameSpeedCompact), self.frameSpeedCompact,
+          self.frameGroupCompact ?: @"(auto)",
+          self.frameEnabledExpanded, (long)self.frameFPSExpanded,
+          (long)DIEffectiveFPS(self.frameFPSExpanded, self.frameSpeedExpanded), self.frameSpeedExpanded,
+          self.frameGroupExpanded ?: @"(auto)");
+    DILog(@"frame adjust compact[k=%.2f x=%.1f y=%.1f] expanded[k=%.2f x=%.1f y=%.1f]",
+          self.frameCompactScale, self.frameCompactOffsetX, self.frameCompactOffsetY,
+          self.frameExpandScale, self.frameExpandOffsetX, self.frameExpandOffsetY);
 }
 
 // 永远生成「无音轨」playerItem；返回 nil 表示音视频轨尚未加载好，需要稍后重试。
@@ -1053,7 +1080,10 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     DIState *st = [DIState shared];
     NSString *sfx = DISuffix(cur);
     BOOL enabled = st.enabled && (cur == DIIslandExpanded ? st.frameEnabledExpanded : st.frameEnabledCompact);
-    NSInteger fps = (cur == DIIslandExpanded) ? st.frameFPSExpanded : st.frameFPSCompact;
+    // 0.0.30：帧率 × 速度倍率，紧凑/展开各自独立。
+    NSInteger fps = (cur == DIIslandExpanded)
+        ? DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded)
+        : DIEffectiveFPS(st.frameFPSCompact, st.frameSpeedCompact);
     NSString *want = (cur == DIIslandExpanded) ? st.frameGroupExpanded : st.frameGroupCompact;
     NSString *dir = DIFrameActiveDir(cur, want);
     UIView *anim = [container viewWithTag:kDIFrameTag];
@@ -1165,7 +1195,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     // _UIScenePresentationView → _UIContextLayerHostView 的 CALayerHost 整块跨进程渲染，
     // SpringBoard 侧既压不到、也拿不到封面子 layer 的坐标。
     // 0.0.23：展开态大封面由 MediaRemoteUI 远端接管，0.0.19 的放大/偏移三个参数
-    // 彻底停用。用户曾把 FrameExpandScale 调到 2.89，会叠出 75x75 错位方块；
+    // 彻底停用。用户曾把 FrameExpandedScale 调到 2.89，会叠出 75x75 错位方块；
     // 这里即便远端心跳暂时没到，也只用原始封面 rect，绝不再放大或平移。
     // 0.0.28：紧凑岛逐帧图大小 / 水平 / 垂直微调（面板三滑块）。
     // 以封面 rect 中心为锚缩放后平移，再夹回 container.bounds，避免调出岛外。
@@ -1829,6 +1859,20 @@ static void DIRemoteAttach(UIView *host) {
     CGPoint ctr = CGPointMake(src.origin.x + src.size.width / 2.0f,
                               src.origin.y + src.size.height / 2.0f);
     CGRect r = CGRectMake(ctr.x - side / 2.0f, ctr.y - side / 2.0f, side, side);
+    // 0.0.30：展开岛逐帧图大小 / 水平移动 / 垂直移动（面板三滑块）。
+    // 以真实封面中心为锚缩放后平移，再夹回 host.bounds，避免调出展开岛可视区。
+    {
+        CGFloat k = MIN(2.0f, MAX(0.5f, st.frameExpandScale));
+        CGFloat w = r.size.width * k, h = r.size.height * k;
+        CGPoint c2 = CGPointMake(r.origin.x + r.size.width / 2.0f,
+                                 r.origin.y + r.size.height / 2.0f);
+        CGRect t = CGRectMake(c2.x - w / 2.0f + st.frameExpandOffsetX,
+                              c2.y - h / 2.0f + st.frameExpandOffsetY, w, h);
+        CGFloat cw = host.bounds.size.width, ch = host.bounds.size.height;
+        if (t.size.width <= cw) t.origin.x = MIN(MAX(t.origin.x, 0), cw - t.size.width);
+        if (t.size.height <= ch) t.origin.y = MIN(MAX(t.origin.y, 0), ch - t.size.height);
+        r = t;
+    }
 
     if (!anim) {
         anim = [[UIImageView alloc] initWithFrame:r];
@@ -1857,7 +1901,8 @@ static void DIRemoteAttach(UIView *host) {
     CGFloat cr = content.layer.cornerRadius;
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
-    clip.fps = st.frameFPSExpanded;
+    // 0.0.30：远端展开岛同样按「帧率 × 速度倍率」播放。
+    clip.fps = DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded);
     NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
     BOOL readable = (DIFramePaths(dir).count > 0);
     NSString *key = readable ? dir : [@"pb://" stringByAppendingString:(st.frameGroupExpanded ?: @"default")];

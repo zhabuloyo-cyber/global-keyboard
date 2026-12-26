@@ -104,6 +104,22 @@
 			<key>defaults</key>
 			<string>com.songpihuadan.islandbg.prefs</string>
 			<key>key</key>
+			<string>FrameSpeedCompact</string>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>3.0</real>
+			<key>label</key>
+			<string>逐帧图速度</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
 			<string>FrameCompactScale</string>
 			<key>min</key>
 			<real>0.5</real>
@@ -219,6 +235,70 @@
 			<real>30.0</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameSpeedExpanded</string>
+			<key>min</key>
+			<real>0.25</real>
+			<key>max</key>
+			<real>3.0</real>
+			<key>label</key>
+			<string>逐帧图速度</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandedScale</string>
+			<key>min</key>
+			<real>0.5</real>
+			<key>max</key>
+			<real>2.0</real>
+			<key>label</key>
+			<string>逐帧图大小</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandedOffsetX</string>
+			<key>min</key>
+			<real>-80.0</real>
+			<key>max</key>
+			<real>80.0</real>
+			<key>label</key>
+			<string>逐帧图水平移动</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.songpihuadan.islandbg.prefs</string>
+			<key>key</key>
+			<string>FrameExpandedOffsetY</string>
+			<key>min</key>
+			<real>-80.0</real>
+			<key>max</key>
+			<real>80.0</real>
+			<key>label</key>
+			<string>逐帧图垂直移动</string>
 		</dict>
 		<dict>
 			<key>cell</key>
