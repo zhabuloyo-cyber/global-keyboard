@@ -745,7 +745,11 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic, strong) NSMapTable<UIView *, NSNumber *> *albumAlphas;
 @property (nonatomic, strong) NSString *dir;
 @property (nonatomic, strong) NSString *signature;
-@property (nonatomic) NSInteger fps;
+// 0.0.33：fps 改为 CGFloat，配合抽帧步长精确到小数倍速。
+@property (nonatomic) CGFloat fps;             // 每秒「显示刷新」次数，上限 30
+@property (nonatomic) CGFloat frameStep;       // 每次刷新前进的数组帧数（抽帧/跳帧）
+@property (nonatomic) CGFloat stepCarry;       // 小数步长的累积余量
+@property (nonatomic) NSUInteger stride;       // 帧包解码时的抽帧步长（1=不抽）
 @property (nonatomic, strong) NSArray<UIImage *> *frames;
 @property (nonatomic) NSInteger index;
 @property (nonatomic, strong) CADisplayLink *link;
@@ -830,6 +834,18 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
     return out;
 }
 
+// 0.0.33：把「期望播放速度」折算成 ≤30 次/秒的主线程刷新 + 跳帧步长。
+// 高倍速不再拉高 CADisplayLink 的图像赋值频率（原来 58 次/秒全是主线程同步解码），
+// 而是每次刷新前进若干帧 —— 即用户说的「抽帧」，速度不变、负载减半。
+static void DIConfigureClipPlayback(DIFrameClip *clip, CGFloat sourceFPS, NSUInteger stride) {
+    clip.stride = MAX((NSUInteger)1, stride);
+    CGFloat eff = MAX(0.25f, sourceFPS / (CGFloat)clip.stride);  // 抽帧后数组帧/秒
+    CGFloat refresh = MIN(30.0f, eff);
+    clip.fps = refresh;
+    clip.frameStep = eff / refresh;   // >1 表示每次刷新跳过中间帧
+    clip.stepCarry = 0;
+}
+
 @implementation DIFrameClip
 - (void)loadAsync:(CGFloat)maxSide {
     NSString *key = DIFrameCacheKey(self.dir, self.signature, maxSide);
@@ -861,18 +877,23 @@ static UIImage * DIFrameThumb(NSString *path, CGFloat maxSide) {
             c.index = 0;
             c.lastStamp = 0;
             if (imgs.count && c.animView) ((UIImageView *)c.animView).image = imgs[0];
-            DILog(@"frame sequence loaded %@: %lu frames fps=%ld", c.dir,
-                  (unsigned long)imgs.count, (long)c.fps);
+            DILog(@"frame sequence loaded %@: %lu frames fps=%.1f", c.dir,
+                  (unsigned long)imgs.count, c.fps);
         });
     });
 }
 - (void)tick:(CADisplayLink *)link {
     if (self.frames.count == 0 || !self.animView || self.animView.hidden || !self.animView.superview) return;
-    NSTimeInterval iv = 1.0 / (double)MAX(1, self.fps);
+    NSTimeInterval iv = 1.0 / (double)MAX(1.0, self.fps);
     NSTimeInterval now = link.timestamp;
     if (self.lastStamp != 0 && now - self.lastStamp < iv) return;
     self.lastStamp = now;
-    self.index = (self.index + 1) % self.frames.count;
+    // 小数步长累积：例如 1.47 帧/次会按 1、1、2、1、2… 前进，平均速度精确。
+    self.stepCarry += MAX(1.0f, self.frameStep);
+    NSInteger adv = (NSInteger)floor(self.stepCarry);
+    self.stepCarry -= (CGFloat)adv;
+    if (adv < 1) adv = 1;
+    self.index = (self.index + adv) % self.frames.count;
     ((UIImageView *)self.animView).image = self.frames[self.index];
 }
 - (void)start {
@@ -1220,7 +1241,7 @@ static void DIAttachFrameAnimation(UIView *container, DIIslandKind cur) {
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
     NSString *sig = DIFrameSignatureCached(dir);
-    clip.fps = fps;
+    DIConfigureClipPlayback(clip, (CGFloat)fps, 1);   // 本地目录帧已由 DIFrameThumb 预解码
     CGFloat side = MIN(240.0, MAX(66.0, MAX(r.size.width, r.size.height) * 3.0));
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (![clip.dir isEqualToString:dir] || ![clip.signature isEqualToString:sig]) {
@@ -1603,7 +1624,7 @@ static void DIRemoteReportLoaded(void) {
 // 0.0.27 延迟诊断：展开首次满足可见 → 首帧图像落屏的毫秒数。
 static NSTimeInterval sDIRemoteFirstVisible = 0;
 static NSTimeInterval sDIRemoteFirstFrameAt = 0;
-static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUInteger frames) {
+static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUInteger frames, NSString *extra) {
     static NSString *last = nil;
     CGRect win = content ? [content convertRect:content.bounds toView:nil] : CGRectZero;
     NSString *lat = (sDIRemoteFirstFrameAt > 0 && sDIRemoteFirstVisible > 0)
@@ -1611,7 +1632,7 @@ static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUIn
            (sDIRemoteFirstFrameAt - sDIRemoteFirstVisible) * 1000.0]
         : @"|first=n/a";
     NSString *s = [NSString stringWithFormat:
-        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@%@|%lu",
+        @"OK|%@|%@|anim=%@|content=%@|host=%@|tf=%@|win=%@%@|%lu%@",
         [host class], [content class],
         NSStringFromCGRect(animRect),
         content ? NSStringFromCGRect(content.frame) : @"nil",
@@ -1619,7 +1640,7 @@ static void DIRemoteReport(UIView *host, UIView *content, CGRect animRect, NSUIn
         NSStringFromCGAffineTransform(host.transform),
         NSStringFromCGRect(win),
         lat,
-        (unsigned long)frames];
+        (unsigned long)frames, extra ?: @""];
     if ([s isEqualToString:last]) return;
     last = [s copy];
     DIRemoteWriteStatus(s);
@@ -1701,20 +1722,48 @@ static void DIPublishFrameBlob(void) {
     });
 }
 
-static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob) {
+// 0.0.33：最多解码 120 帧，超出部分按 stride 抽帧；解码在后台线程做。
+static NSUInteger const kDIFrameMaxDecoded = 120;
+
+// 强制把 PNG 解码成 bitmap-backed UIImage。UIImage imageWithData: 是惰性解码，
+// 真正解码发生在主线程把 image 赋给 imageView 时 —— 198 张 PNG 在 CADisplayLink
+// 里逐张同步解码，正是「展开岛逐帧图卡顿」的主因。
+static UIImage * DIDecodeImageNow(NSData *d) {
+    UIImage *src = [UIImage imageWithData:d];
+    if (!src) return nil;
+    CGImageRef cg = src.CGImage;
+    if (!cg) return src;
+    size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+    if (w == 0 || h == 0) return src;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(w, h), NO, 1.0);
+    [src drawInRect:CGRectMake(0, 0, w, h)];
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out ?: src;
+}
+
+static NSArray<UIImage *> * DIRemoteDecodeBlob(NSData *blob, NSUInteger *outStride) {
     if (!blob) return nil;
     const uint8_t *base = (const uint8_t *)blob.bytes, *p = base;
     NSUInteger L = blob.length;
     if (L < 4) return nil;
     uint32_t n; memcpy(&n, p, 4); p += 4;
     if (n > 2000) return nil;
-    NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n];
+    // 抽帧：DORO 241 帧 / 玻璃方块 198 帧，只解 120 帧以内，
+    // 播放时按 stride 补偿帧率，动画总时长保持不变。
+    NSUInteger stride = (n > kDIFrameMaxDecoded)
+        ? (NSUInteger)ceil((double)n / (double)kDIFrameMaxDecoded) : 1;
+    if (outStride) *outStride = stride;
+    NSMutableArray *imgs = [NSMutableArray arrayWithCapacity:n / stride + 1];
     for (uint32_t i = 0; i < n; i++) {
         if ((NSUInteger)(p - base) + 4 > L) break;
         uint32_t len; memcpy(&len, p, 4); p += 4;
         if (len == 0 || (NSUInteger)(p - base) + len > L) break;
-        UIImage *im = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO]];
-        if (im) [imgs addObject:im];
+        if (i % stride == 0) {
+            NSData *d = [NSData dataWithBytesNoCopy:(void *)p length:len freeWhenDone:NO];
+            UIImage *im = DIDecodeImageNow(d);
+            if (im) [imgs addObject:im];
+        }
         p += len;
     }
     return imgs;
@@ -1746,6 +1795,7 @@ static NSString * DIFrameBlobSignature(void) {
 // 0.0.27：进程注入时就在后台把 frames.bin 解码好，展开瞬间同步取用。
 static NSArray<UIImage *> *sDIRemotePreloaded = nil;
 static NSUInteger sDIRemotePreloadedLen = 0;
+static NSUInteger sDIRemotePreloadedStride = 1;   // 0.0.33：解码抽帧步长，用于补偿播放速度
 static NSString *sDIRemoteBlobSig = nil;
 // 0.0.30：MediaRemoteUI 空闲时会被系统挂起，Darwin 通知常常丢失，
 // 面板里改的展开岛参数（缩放/偏移/速度）在远端 DIState 里一直是旧值。
@@ -1771,12 +1821,15 @@ static void DIRemotePreloadFrames(void) {
         sig && [sig isEqualToString:sDIRemoteBlobSig]) return;
     sDIRemoteBlobSig = [sig copy];   // 同步记录，异步解码期间文件再变也能被 tick 发现
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSArray *imgs = DIRemoteDecodeBlob(blob);
+        NSUInteger stride = 1;
+        NSArray *imgs = DIRemoteDecodeBlob(blob, &stride);
         dispatch_async(dispatch_get_main_queue(), ^{
             sDIRemotePreloaded = imgs;
             sDIRemotePreloadedLen = len;
-            DILog(@"remote frames preloaded %lu frames %lu bytes sig=%@",
-                  (unsigned long)imgs.count, (unsigned long)len, sDIRemoteBlobSig);
+            sDIRemotePreloadedStride = MAX((NSUInteger)1, stride);
+            DILog(@"remote frames preloaded %lu frames (stride %lu) %lu bytes sig=%@",
+                  (unsigned long)imgs.count, (unsigned long)sDIRemotePreloadedStride,
+                  (unsigned long)len, sDIRemoteBlobSig);
             DIRemoteTick();   // 预热完成立刻给 clip 补帧，不等下一轮 0.2s
         });
     });
@@ -1786,14 +1839,10 @@ static NSArray<UIImage *> * DIRemoteFramesFromPasteboard(void) {
     // 命中缓存前必须校验当前 blob 签名，否则切组后永远返回旧组帧。
     if (sDIRemotePreloaded.count && sig && [sig isEqualToString:sDIRemoteBlobSig])
         return sDIRemotePreloaded;
-    NSData *blob = DIRemoteBlobData();
-    NSArray *imgs = DIRemoteDecodeBlob(blob);
-    if (imgs.count) {
-        sDIRemotePreloaded = imgs;
-        sDIRemotePreloadedLen = blob.length;
-        sDIRemoteBlobSig = [sig copy];
-    }
-    return imgs;
+    // 0.0.33：绝不在主线程同步解码整包 PNG（原来这里会卡住展开动画）。
+    // 交给后台预热，完成回调会 DIRemoteTick 立即补帧；这里返回 nil 让 attach 下轮重试。
+    DIRemotePreloadFrames();
+    return nil;
 }
 
 static void DIConsumeFrameSandboxToken(void) {
@@ -1919,10 +1968,12 @@ static void DIRemoteAttach(UIView *host) {
     CGFloat cr = content.layer.cornerRadius;
     anim.layer.cornerRadius = (cr > 0) ? cr : MIN(r.size.width, r.size.height) * 0.22f;
 
-    // 0.0.30：远端展开岛同样按「帧率 × 速度倍率」播放。
-    clip.fps = DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded);
+    // 0.0.33：远端帧包按 stride 抽帧解码过，播放速度要除以 stride 才等价于原始序列。
     NSString *dir = DIFrameActiveDir(DIIslandExpanded, st.frameGroupExpanded);
     BOOL readable = (DIFramePaths(dir).count > 0);
+    NSUInteger stride = readable ? 1 : MAX((NSUInteger)1, sDIRemotePreloadedStride);
+    DIConfigureClipPlayback(clip,
+        (CGFloat)DIEffectiveFPS(st.frameFPSExpanded, st.frameSpeedExpanded), stride);
     NSString *key = readable ? dir : [@"pb://" stringByAppendingString:(st.frameGroupExpanded ?: @"default")];
     NSString *sig = readable ? (DIFrameSignatureCached(dir) ?: @"") : @"pb";
     if (![clip.dir isEqualToString:key] || ![clip.signature isEqualToString:sig]) {
@@ -1954,7 +2005,9 @@ static void DIRemoteAttach(UIView *host) {
     if (sDIRemoteFirstFrameAt == 0 && sDIRemoteFirstVisible > 0 &&
         ((UIImageView *)anim).image)
         sDIRemoteFirstFrameAt = [NSDate timeIntervalSinceReferenceDate];
-    DIRemoteReport(host, content, r, clip.frames.count);
+    DIRemoteReport(host, content, r, clip.frames.count,
+        [NSString stringWithFormat:@"|stride=%lu|fps=%.1f|step=%.2f",
+            (unsigned long)clip.stride, clip.fps, clip.frameStep]);
 }
 
 // 0.0.27：主动在 window 树里找展开态 host。

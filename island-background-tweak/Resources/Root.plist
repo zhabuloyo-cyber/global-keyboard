@@ -31,8 +31,12 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>暗化遮罩</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>压暗背景以保证图标文字可读，0 为不压暗。</string>
+			<string>压暗灵动岛背景以突出图标与文字；0 = 不压暗，0.25 为默认，数值越大越暗（范围 0–0.9）。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -55,6 +59,10 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>紧凑岛</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -82,6 +90,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>紧凑岛逐帧图每秒播放的帧数，范围 5–30，默认 12。数值越大动画越快，过高会增加耗电与掉帧。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>12.0</real>
@@ -95,6 +109,12 @@
 			<real>30.0</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>紧凑岛逐帧图播放速度倍率，0.25–3.0 倍，默认 1.0。实际帧率 = 逐帧帧率 × 速度；超过 30 会自动抽帧播放，不增加主线程负担。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -114,6 +134,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>以专辑封面中心为锚缩放紧凑岛逐帧图，0.5–2.0 倍，默认 1.0（与系统封面同尺寸）。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>1.0</real>
@@ -127,6 +153,12 @@
 			<real>2.0</real>
 			<key>label</key>
 			<string>逐帧图大小</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>左右微调紧凑岛逐帧图位置，±80pt；正值向右、负值向左。超出岛范围会自动夹回，不会跑出可视区。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -146,6 +178,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>上下微调紧凑岛逐帧图位置，±80pt；正值向下、负值向上。超出岛范围会自动夹回，不会跑出可视区。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>0.0</real>
@@ -159,6 +197,10 @@
 			<real>80.0</real>
 			<key>label</key>
 			<string>逐帧图垂直移动</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -222,6 +264,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>展开岛逐帧图每秒播放的帧数，范围 5–30，默认 12。数值越大动画越快，过高会增加耗电与掉帧。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>12.0</real>
@@ -235,6 +283,12 @@
 			<real>30.0</real>
 			<key>label</key>
 			<string>逐帧帧率</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>展开岛逐帧图播放速度倍率，0.25–3.0 倍，默认 1.0。实际帧率 = 逐帧帧率 × 速度；超过 30 会自动抽帧播放，不增加主线程负担。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -254,6 +308,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>以展开岛真实专辑封面中心为锚缩放逐帧图，0.5–2.0 倍，默认 1.0（与封面同尺寸）。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>1.0</real>
@@ -267,6 +327,12 @@
 			<real>2.0</real>
 			<key>label</key>
 			<string>逐帧图大小</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>左右微调展开岛逐帧图位置，±80pt；正值向右、负值向左。超出展开岛范围会自动夹回。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -286,6 +352,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>上下微调展开岛逐帧图位置，±80pt；正值向下、负值向上。超出展开岛范围会自动夹回。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>default</key>
 			<real>0.0</real>
@@ -299,6 +371,10 @@
 			<real>80.0</real>
 			<key>label</key>
 			<string>逐帧图垂直移动</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 		</dict>
 		<dict>
 			<key>cell</key>
