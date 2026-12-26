@@ -769,6 +769,7 @@ static const char kDIFrameClipKey = 0;
 @property (nonatomic) NSTimeInterval lastStamp;
 @property (nonatomic) NSInteger loadSeq;
 @property (nonatomic) NSTimeInterval lastLoadTime;
+@property (nonatomic) NSTimeInterval reapSince;    // 0.0.35：层级临时重建的宽限起点
 - (void)loadAsync:(CGFloat)maxSide;
 - (void)start;
 - (void)stop;
@@ -978,8 +979,15 @@ static NSHashTable<DIFrameClip *> * DIFrameClips(void) {
 }
 static void DIFrameClipReap(void) {
     NSMutableArray<DIFrameClip *> *dead = [NSMutableArray array];
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     for (DIFrameClip *c in [DIFrameClips() copy]) {
-        if (!c.animView || !c.animView.superview) { [c stop]; [c restoreAlbum]; [dead addObject:c]; }
+        if (!c.animView || !c.animView.superview) {
+            // 0.0.35：岛层级在展开动画里会被系统临时重建，一帧的 superview=nil
+            // 不该立刻停掉 displayLink。给 1 秒宽限，恢复后清零继续播。
+            if (c.reapSince == 0) c.reapSince = now;
+            if (now - c.reapSince < 1.0) continue;
+            [c stop]; [c restoreAlbum]; [dead addObject:c];
+        } else c.reapSince = 0;
     }
     for (DIFrameClip *c in dead) [DIFrameClips() removeObject:c];
 }
@@ -1982,10 +1990,13 @@ static void DIRemoteAttachInner(UIView *host) {
         sDIRemoteFirstVisible = nowRef;
     }
     if (!on || !content || !big || !visible || host.hidden || host.alpha < 0.01) {
-        if (clip) { [clip stop]; [clip restoreAlbum]; clip.albumView = nil; }
-        // 0.0.34：绝不清零 frame。展开/收起过渡里 visible 判据会反复抖动，
-        // 清零后某个 layout hook 又把 hidden 设回 NO，就成了「有图但 0×0 不可见」，
-        // 用户拖动缩放/水平/垂直滑块完全看不到效果。
+        // 0.0.35：不再 stop displayLink。visible 判据在展开/收起过渡里会反复抖动，
+        // 每次抖动都 stop/start 会让动画冻结在某一帧（实测 idx 卡在 11 不动）。
+        // tick 内已有 animView.hidden 检查，隐藏时几乎零开销；保持 link 存活，
+        // 展开瞬间即可无缝续播。
+        if (clip) { [clip restoreAlbum]; clip.albumView = nil; }
+        // 0.0.34：绝不清零 frame。清零后某个 layout hook 又把 hidden 设回 NO，
+        // 就成了「有图但 0×0 不可见」，用户拖动缩放/水平/垂直滑块完全看不到效果。
         if (anim) anim.hidden = YES;
         return;
     }
