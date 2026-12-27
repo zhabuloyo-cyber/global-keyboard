@@ -20,6 +20,8 @@
  *   2. App 沙盒看不到 /var/jb —— 视频存 CFPreferences 全局域（cfprefsd 跨沙盒），
  *      实测 2MB 字符串跨进程读写成功，解码到各 App 沙盒 tmp 播放。
  *   3. state==2 表示按键按下（实测 793 次），但挂视频用 didMoveToWindow 更早。
+ *   4. 视频层只能挂 UIKBKeyplaneView.layer；挂 UIInputSetHostView.layer 时
+ *      AVPlayer 正常、readyForDisplay=1，但视频帧不参与合成（0.0.11 实测不可见）。
  */
 
 static NSString *const kVideoLog = @"[GKGlobalVideo]";
@@ -37,30 +39,26 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @interface UIKBSplitImageView : UIView
 @end
 
-// ===== v0.0.12 视频恢复可见 + 覆盖预测栏/底部 + 按键态无白块 =====
-// 之前两版判断都错了：0.0.6 用系统 hideKeyCaps: 隐藏的是字母层；
-// 0.0.7 压 UIKBKeyView 的第 0 个 _UIKBKeyViewLayer，白块一个没少。
-// 用「隐藏候选层 -> 进程内 renderInContext 截图 -> 统计白色/浅色像素」逐层定位：
-//   UIKBKeyplaneView.subviews 里有 3 个 UIKBSplitImageView（全屏）：
-//     j0 hidden   —— 未使用
-//     j1 可见     —— 画所有字母键的白色圆角底块（压掉后白色像素 448812 -> 82570）
-//     j2 可见     —— 画字母/符号 glyph（压掉后暗色像素 17622 -> 4586，必须保留）
-//   每个 UIKBKeyView 有 3 个 _UIKBKeyViewLayer：
-//     L0 —— 功能键(shift/删除/123/搜索)的浅灰底块（0.0.8 漏掉，看图发现残留）
-//     L1 —— 空格键白底
-//     L2 —— 字母 glyph（保留）
-// 组合 j1 + 各键 L0 + L1：白色像素 -> 0，图标与字母完整浮在视频背景上。
-// 只改 layer.opacity，不动 hidden、不调用任何系统 hideKeyCaps:/hideKeyCap:。
-// v0.0.11 把视频层改挂 UIInputSetHostView.layer（UIRemoteKeyboardWindow 下的
-// input-set host），实机后果是「视频背景完全看不到」：AVPlayer 正常播放
-// (rate=1, status=readyToPlay)、AVPlayerLayer.readyForDisplay=1、层也确实在
-// host.layer[0] 且 opacity=1/未隐藏，但视频帧不参与该容器的合成（普通 CALayer
-// 测试色层在同一位置是可见的，只有 AVPlayerLayer 不出画）。0.0.10 挂在
-// UIKBKeyplaneView.layer 时用户确认视频可见 —— 回到这个唯一已验证可用的挂载点。
-// 铺满预测栏/底部改为「坐标换算扩大 frame」：把 host.bounds 换算到 plane 坐标系
-// 得到 (0,-45,430,391)，视频层仍在 plane.layer[0]（z=-1000），但覆盖整个键盘容器。
-// 白底防御沿用 0.0.11：20Hz 定时器 + setState:forKey: / drawContentsOfRenderers: /
-// displayLayer: 即时补压，全部只做浮点比较、零 I/O。
+// ===== v0.0.13 修复异常卡顿（性能重构，视觉效果与 0.0.12 完全一致）=====
+// 0.0.11/0.0.12 卡顿的三个叠加根因：
+//   1) 对独立 CALayer 直接写 opacity 且未禁用隐式动画：每次写入都会创建
+//      0.25s 隐式动画并提交渲染服务器。20Hz * ~40 层 ≈ 800 次/秒动画
+//      创建/打断，合成器持续被抢占 -> 整机掉帧（最主要原因）。
+//   2) 20Hz 主线程定时器每次全量遍历 subviews、拷贝 layer.sublayers，
+//      并做 convertRect:fromView: 坐标换算，插在触摸与键盘动画之间抢主线程。
+//   3) UIKBKeyView -displayLayer: 里改 layer 属性，绘制回调内触发额外合成；
+//      layoutSubviews 每帧调 setupOnPlane: 做坐标换算 + 写 frame，有布局反馈风险。
+// 解法：
+//   - 一次性收集需压层的弱引用（NSHashTable），高频路径只做浮点比较；
+//   - 所有 opacity 写入包进 [CATransaction setDisableActions:YES]；
+//   - 定时器 20Hz -> 2Hz 纯兜底，且不再做坐标换算/frame 同步；
+//   - 按键态白块靠 setState:forKey: 即时补压（缓存 + 无动画，微秒级）；
+//   - 删除 displayLayer: hook；视频 frame 用尺寸缓存，layout 稳态零开销。
+//
+// 层归属（0.0.8~0.0.10 逐层隐藏 + 进程内截图统计得出，勿改）：
+//   第 1 个可见 UIKBSplitImageView = 所有字母键白色圆角底块（压）
+//   第 2 个可见 = 字母/符号 glyph（保留）
+//   每个 UIKBKeyView 的 L0 = 功能键浅灰底、L1 = 空格白底、L2 = 字母 glyph（保留）
 static inline Class GKSplitCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIKBSplitImageView"); return c;
 }
@@ -74,9 +72,8 @@ static inline Class GKHostCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIInputSetHostView"); return c;
 }
 // 键盘完整容器：UIInputSetHostView (430x391) = 预测栏(45) + 键区(243) + 底部(103)。
-// 实机逐层验证：把测试色层插到它的 layer atIndex:0 后，预测栏 100%、键区 86%、
-// 底部 99.5% 被覆盖，无需压掉任何系统背景层（预测栏 backdrop 本身是半透明的）。
-// 现在只用它做坐标换算（见 GKVideoRectForPlane），视频层不再挂在它的 layer 上。
+// 实机逐层验证：测试色层插到它的 layer atIndex:0 后三区均被覆盖。
+// 现在只用它做坐标换算（见 GKVideoRectForPlane），视频层不挂在它的 layer 上。
 static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
     UIView *v = plane;
     for (int i = 0; i < 12 && v; i++) {
@@ -85,9 +82,8 @@ static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
     }
     return plane;   // 兜底：找不到就退回键区，保证功能不丢
 }
-// 视频层仍挂在 plane.layer，但 frame 用「整个键盘容器在 plane 坐标系里的矩形」：
-// plane 在 host 的 y=45，host 高 391 -> (0,-45,430,391) = 预测栏45 + 键区243 + 底部103。
-// 用 convertRect:fromView: 自适应旋转/预测栏增减，避免硬编码坐标。
+// 视频层挂在 plane.layer，frame 用「整个键盘容器在 plane 坐标系里的矩形」：
+// plane 在 host 的 y=45，host 高 391 -> (0,-45,430,391)。
 static inline CGRect GKVideoRectForPlane(UIKBKeyplaneView *plane) {
     UIView *host = GKHostForPlane(plane);
     if (host && host != plane) {
@@ -96,24 +92,71 @@ static inline CGRect GKVideoRectForPlane(UIKBKeyplaneView *plane) {
     }
     return plane.bounds;
 }
+// 尺寸缓存：layoutSubviews 在键盘动画期间每帧触发，稳态只做一次 CGSize 比较，
+// 避免每帧 superview 链遍历 + convertRect:fromView: + 写 frame。
+static __unsafe_unretained UIKBKeyplaneView *gkRectPlane = nil;
+static CGSize gkRectPlaneSize = {0, 0};
+static CGRect gkRectValue = {{0, 0}, {0, 0}};
+static inline void GKInvalidateRectCache(void) {
+    gkRectPlane = nil;
+    gkRectPlaneSize = CGSizeZero;
+}
+static inline CGRect GKVideoRectCached(UIKBKeyplaneView *plane) {
+    CGSize sz = plane.bounds.size;
+    if (gkRectPlane == plane && !CGSizeEqualToSize(gkRectPlaneSize, CGSizeZero)
+        && CGSizeEqualToSize(gkRectPlaneSize, sz)) return gkRectValue;
+    CGRect r = GKVideoRectForPlane(plane);
+    gkRectPlane = plane;
+    gkRectPlaneSize = sz;
+    gkRectValue = r;
+    return r;
+}
+
+// ===== 白底压制：弱引用缓存 + 禁用隐式动画 =====
+static NSHashTable *gkCloakLayers = nil;   // weak CALayer，层销毁自动出表
+static inline void GKApplyCloak(void) {
+    NSHashTable *t = gkCloakLayers;
+    if (!t || t.count == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *l in t) {
+        if (l && l.opacity > 0.001) l.opacity = 0.0;
+    }
+    [CATransaction commit];   // 稳态：零属性写入、零动画事务
+}
+static inline void GKRefreshCloakCache(UIKBKeyplaneView *plane) {
+    if (!plane) return;
+    NSHashTable *t = [NSHashTable weakObjectsHashTable];
+    NSUInteger visibleSplit = 0;
+    for (UIView *v in plane.subviews) {
+        if ([v isKindOfClass:GKSplitCls()]) {
+            if (v.hidden) continue;
+            if (++visibleSplit == 1) [t addObject:v.layer];   // 字母键白底
+        } else if ([v isKindOfClass:GKKeyCls()]) {
+            NSArray *ls = v.layer.sublayers;
+            NSUInteger n = ls.count;
+            if (n > 0) [t addObject:ls[0]];   // 功能键浅灰底
+            if (n > 1) [t addObject:ls[1]];   // 空格白底
+        }
+    }
+    gkCloakLayers = t;
+}
+static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
+    if (!gkCloakLayers) GKRefreshCloakCache(plane);
+    GKApplyCloak();
+}
+// 单键回调：只压自己，O(1)，不触发全表遍历
 static inline void GKCloakKey(UIView *key) {
     NSArray *ls = key.layer.sublayers;
     NSUInteger n = ls.count;
-    if (n > 0) { CALayer *a = ls[0]; if (a.opacity > 0.001) a.opacity = 0.0; }  // 功能键浅灰底
+    if (n == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    { CALayer *a = ls[0]; if (a.opacity > 0.001) a.opacity = 0.0; }  // 功能键浅灰底
     if (n > 1) { CALayer *b = ls[1]; if (b.opacity > 0.001) b.opacity = 0.0; }  // 空格白底
-    // 早退：稳态下高频调用只剩两次浮点比较
+    [CATransaction commit];
 }
-// 在 split view 自身 hook 里用：判断它是不是「第 1 个可见的 UIKBSplitImageView」
-static inline BOOL GKIsCapSplit(UIView *v) {
-    UIView *sup = v.superview;
-    if (!sup || ![sup isKindOfClass:GKPlaneCls()] || v.hidden) return NO;
-    NSUInteger n = 0;
-    for (UIView *s in sup.subviews) {
-        if (![s isKindOfClass:GKSplitCls()] || s.hidden) continue;
-        if (++n == 1) return (s == v);
-    }
-    return NO;
-}
+
 @interface GKVideoBG : NSObject
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
@@ -128,10 +171,8 @@ static inline BOOL GKIsCapSplit(UIView *v) {
 - (void)detach;             // 总开关关闭：移除视频层
 - (void)pause;              // 键盘收起：暂停解码
 - (void)attachToPlane:(UIKBKeyplaneView *)plane;  // 复用已有播放器，迁移 layer 到键区面板
-- (void)syncPlaneFrame:(UIKBKeyplaneView *)plane;  // 定时器里校正视频层 frame
+- (void)syncPlaneFrame:(UIKBKeyplaneView *)plane;  // 尺寸变化时校正视频层 frame
 @end
-
-static inline void GKCloakPlane(UIKBKeyplaneView *plane);   // 前向声明
 
 static dispatch_source_t gkCloakTimer = nil;
 static inline void GKStopCloakTimer(void) {
@@ -142,36 +183,19 @@ static inline void GKStartCloakTimer(UIKBKeyplaneView *plane) {
     UIKBKeyplaneView *heldPlane = plane;   // timer 期间持有，键盘收起取消后释放
     dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     gkCloakTimer = t;
-    // 首次立即执行，之后每 0.05s（20Hz，leeway 0.01s）：按键复位白底最长只闪 50ms
-    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0),
-                              (uint64_t)(0.05 * NSEC_PER_SEC), (uint64_t)(0.01 * NSEC_PER_SEC));
+    // 2Hz 纯兜底（0.0.11/12 的 20Hz 是卡顿源之一）；按键态由 setState:forKey: 即时补压。
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                              (uint64_t)(0.5 * NSEC_PER_SEC), (uint64_t)(0.1 * NSEC_PER_SEC));
     dispatch_source_set_event_handler(t, ^{
         if (!heldPlane.window) { GKStopCloakTimer(); return; }
-        GKCloakPlane(heldPlane);
-        [[GKVideoBG shared] syncPlaneFrame:heldPlane];   // 纯 layer 校正，零 I/O
+        GKRefreshCloakCache(heldPlane);   // 结构可能被系统重建
+        GKApplyCloak();                   // 只做浮点比较 + 一次无动画 CATransaction
+        // 注意：定时器里不做 convertRect / frame 同步，交给 layoutSubviews
     });
     dispatch_resume(t);
 }
 
-// 在 keyplane 上下文里按结构定位，避免误伤绘制字母的 split2
-static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
-    NSUInteger visibleSplit = 0;
-    for (UIView *v in plane.subviews) {
-        if ([v isKindOfClass:GKSplitCls()]) {
-            if (v.hidden) continue;
-            if (++visibleSplit == 1) {          // 第 1 个可见的 = 白色键帽底块图层
-                CALayer *l = v.layer;
-                if (l.opacity > 0.001) l.opacity = 0.0;
-            }
-        } else if ([v isKindOfClass:GKKeyCls()]) {
-            GKCloakKey(v);
-        }
-    }
-}
-
 #pragma mark - 视频背景管理器
-
-
 
 static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
                              CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -280,14 +304,17 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 // 键盘每次弹出会生成新的 UIKBKeyplaneView，走这里只需几次 CALayer 操作（主线程 <1ms）。
 - (void)attachToPlane:(UIKBKeyplaneView *)plane {
     if (!plane || !self.playerLayer || !self.player) return;
-    // 0.0.11 挂在 UIInputSetHostView.layer 导致视频帧不合成 -> 回归已验证的 plane.layer
+    // 0.0.11 挂在 UIInputSetHostView.layer 导致视频帧不合成 -> 唯一已验证可用的 plane.layer
     CALayer *pl = plane.layer;
     if (self.playerLayer.superlayer != pl) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         [self.playerLayer removeFromSuperlayer];
         [pl insertSublayer:self.playerLayer atIndex:0];   // 键区面板最底层
+        [CATransaction commit];
     }
     plane.clipsToBounds = NO;                            // 允许视频层溢出到预测栏/底部
-    self.playerLayer.frame = GKVideoRectForPlane(plane); // (0,-45,430,391) 覆盖整个键盘
+    self.playerLayer.frame = GKVideoRectCached(plane);   // (0,-45,430,391) 覆盖整个键盘
     self.playerLayer.zPosition = -1000;
     plane.backgroundColor = [UIColor clearColor];
     self.attachedPlane = plane;
@@ -298,7 +325,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 - (void)syncPlaneFrame:(UIKBKeyplaneView *)plane {
     if (!plane || !self.playerLayer) return;
     if (self.playerLayer.superlayer != plane.layer) { [self attachToPlane:plane]; return; }
-    CGRect r = GKVideoRectForPlane(plane);
+    CGRect r = GKVideoRectCached(plane);
     if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
 }
 
@@ -307,7 +334,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 
     // 1) 已挂在当前面板：只校正 frame / 恢复播放，零开销
     if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
-        CGRect r = GKVideoRectForPlane(plane);
+        CGRect r = GKVideoRectCached(plane);
         if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
         if (self.player && self.player.rate == 0) [self.player play];
         return;
@@ -379,33 +406,37 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
+        GKInvalidateRectCache();
         [[GKVideoBG shared] setupOnPlane:self];
-        GKCloakPlane(self);
-        GKStartCloakTimer(self);       // UI 静止时也能持续保底
+        GKRefreshCloakCache(self);
+        GKApplyCloak();
+        GKStartCloakTimer(self);       // 2Hz 纯兜底，UI 静止时也不复白
     } else {
         [[GKVideoBG shared] pause];   // 键盘收起即停止解码
         GKStopCloakTimer();
+        gkCloakLayers = nil;
     }
 }
 
-// 布局完成兜底：bounds 从 0 变成真实尺寸后触发一次即可
+// 布局完成兜底：稳态只做一次尺寸缓存比较 + 浮点比较
 - (void)layoutSubviews {
     %orig;
-    [[GKVideoBG shared] setupOnPlane:self];
-    GKCloakPlane(self);
+    [[GKVideoBG shared] syncPlaneFrame:self];
+    GKApplyCloak();
 }
 
 // 系统重绘入口兜底：切 keyplane / shift / 按键重绘后系统可能重建层或复位 opacity
 - (void)drawContentsOfRenderers:(id)renderers {
     %orig;
-    GKCloakPlane(self);
+    GKRefreshCloakCache(self);
+    GKApplyCloak();
 }
 
 // 按键按下(state==2)/抬起时系统会复位各键底块 opacity（空格/发送白块闪现的根因）。
-// 这里只做 GKCloakPlane 的几次浮点比较，不读配置、不碰 AVPlayer，零卡顿。
+// 这里只做缓存层的浮点比较，不读配置、不碰 AVPlayer、不做隐式动画。
 - (void)setState:(int)state forKey:(id)key {
     %orig;
-    GKCloakPlane(self);
+    GKApplyCloak();
 }
 
 %end
@@ -419,34 +450,30 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     %orig;
     GKCloakKey(self);
 }
-// 每个键自身重绘时系统会把 L0/L1 复位成 1；在这两个入口立刻压回去
 - (void)drawContentsOfRenderers:(id)renderers {
     %orig;
     GKCloakKey(self);
 }
-- (void)displayLayer:(CALayer *)layer {
-    %orig;
-    GKCloakKey(self);
-}
+// v0.0.13: 不再 hook displayLayer:。绘制回调内改 layer 属性会触发额外合成，
+// 是 0.0.12 卡顿源之一；drawContentsOfRenderers: 已覆盖键重绘时机。
 %end
 
-// 切 keyplane 时系统可能重建 split view 对象，这里在自身生命周期里立刻补压一次
+// 切 keyplane 时系统可能重建 split view 对象，这里刷新缓存并立刻补压一次
 %hook UIKBSplitImageView
 - (void)didMoveToWindow {
     %orig;
-    if (self.window && GKIsCapSplit(self)) self.layer.opacity = 0.0;
-}
-- (void)layoutSubviews {
-    %orig;
-    if (GKIsCapSplit(self)) self.layer.opacity = 0.0;
+    UIView *sup = self.superview;
+    if (self.window && sup && [sup isKindOfClass:GKPlaneCls()]) {
+        GKRefreshCloakCache((UIKBKeyplaneView *)sup);
+        GKApplyCloak();
+    }
 }
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (global keyboard background + plane-anchored full video + cloak v0.0.12, warmup)", kVideoLog);
+    NSLog(@"%@ loaded (v0.0.13 perf: no implicit animations, weak layer cache, 2Hz timer)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
-    // 主线程 hook 只做轻量早退 / layer 迁移；播放器仅创建一次并全程复用，键盘收起时暂停。
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         [[GKVideoBG shared] selectVideoSource];
     });
