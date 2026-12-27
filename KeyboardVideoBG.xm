@@ -39,6 +39,13 @@ static NSString *const kGKCustomVideoFile = @"gk_custom_video.mp4";
 @interface UIKBSplitImageView : UIView
 @end
 
+// ===== v0.0.14 修复「键盘顶部与底部没覆盖到」=====
+// 根因：0.0.13 的 frame 尺寸缓存在 didMoveToWindow 早期（superview 链还没建立）
+// 就把 plane.bounds (0,0,430,243) 缓存下来，之后一直命中旧值，视频层 frame
+// 从未扩大成 (0,-45,430,391)。实机守护日志确认 plane.layer[0].f = "0,0,430,243"。
+// 实机探测 gk_probe_cover013.py：把测试层 frame 改成 (0,-45,430,391) 后整窗截图，
+// 键区 97.4%、底部 99.5% 被覆盖（预测栏 0%，属另一处的层级遮挡，待单独处理）。
+// 本版：层级未就绪返回 CGRectZero 且不缓存 + 关掉 plane->host 链上裁剪。
 // ===== v0.0.13 修复异常卡顿（性能重构，视觉效果与 0.0.12 完全一致）=====
 // 0.0.11/0.0.12 卡顿的三个叠加根因：
 //   1) 对独立 CALayer 直接写 opacity 且未禁用隐式动画：每次写入都会创建
@@ -84,16 +91,11 @@ static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
 }
 // 视频层挂在 plane.layer，frame 用「整个键盘容器在 plane 坐标系里的矩形」：
 // plane 在 host 的 y=45，host 高 391 -> (0,-45,430,391)。
-static inline CGRect GKVideoRectForPlane(UIKBKeyplaneView *plane) {
-    UIView *host = GKHostForPlane(plane);
-    if (host && host != plane) {
-        CGRect r = [plane convertRect:host.bounds fromView:host];
-        if (r.size.width > 100 && r.size.height > 100) return r;
-    }
-    return plane.bounds;
-}
-// 尺寸缓存：layoutSubviews 在键盘动画期间每帧触发，稳态只做一次 CGSize 比较，
-// 避免每帧 superview 链遍历 + convertRect:fromView: + 写 frame。
+// v0.0.14 关键修复：0.0.13 的 GKVideoRectCached 在 didMoveToWindow 早期
+// （superview 链尚未建立、GKHostForPlane 退回 plane 自身）就把 plane.bounds
+// (0,0,430,243) 写进缓存，之后一直命中旧值 -> 视频层 frame 从未扩大，
+// 用户看到「键盘底部/顶部没覆盖到」。现在层级未就绪返回 CGRectZero 且不缓存，
+// 调用点遇到 CGRectZero 不改 frame；只有换算出比 plane 更高的 rect 才缓存。
 static __unsafe_unretained UIKBKeyplaneView *gkRectPlane = nil;
 static CGSize gkRectPlaneSize = {0, 0};
 static CGRect gkRectValue = {{0, 0}, {0, 0}};
@@ -101,15 +103,32 @@ static inline void GKInvalidateRectCache(void) {
     gkRectPlane = nil;
     gkRectPlaneSize = CGSizeZero;
 }
+// 返回 CGRectZero 表示「层级未就绪，调用点不要改 frame」
 static inline CGRect GKVideoRectCached(UIKBKeyplaneView *plane) {
+    if (!plane) return CGRectZero;
     CGSize sz = plane.bounds.size;
-    if (gkRectPlane == plane && !CGSizeEqualToSize(gkRectPlaneSize, CGSizeZero)
+    if (gkRectPlane == plane && gkRectValue.size.height > sz.height + 1
         && CGSizeEqualToSize(gkRectPlaneSize, sz)) return gkRectValue;
-    CGRect r = GKVideoRectForPlane(plane);
+    UIView *host = GKHostForPlane(plane);
+    if (!host || host == plane) return CGRectZero;
+    CGRect r = [plane convertRect:host.bounds fromView:host];
+    if (r.size.width <= 100 || r.size.height <= sz.height + 1) return CGRectZero;
     gkRectPlane = plane;
     gkRectPlaneSize = sz;
     gkRectValue = r;
     return r;
+}
+// 让视频层能溢出 plane.bounds 显示到预测栏/底部：关掉 plane->host 链上的裁剪。
+// 实机探测（_cover13_A_base.png）：扩大 frame 的测试层在键区 97.4%、底部 99.5%
+// 可见，关裁剪不改变结果，但真机合成会遵守 masksToBounds，故仍逐层关掉。
+static inline void GKUnclipAncestors(UIKBKeyplaneView *plane) {
+    UIView *v = plane;
+    for (int i = 0; i < 12 && v; i++) {
+        if (v.clipsToBounds) v.clipsToBounds = NO;
+        if (v.layer.masksToBounds) v.layer.masksToBounds = NO;
+        if ([v isKindOfClass:GKHostCls()]) break;
+        v = v.superview;
+    }
 }
 
 // ===== 白底压制：弱引用缓存 + 禁用隐式动画 =====
@@ -186,6 +205,7 @@ static inline void GKStartCloakTimer(UIKBKeyplaneView *plane) {
         if (!heldPlane.window) { GKStopCloakTimer(); return; }
         GKRefreshCloakCache(heldPlane);   // 结构可能被系统重建
         GKApplyCloak();                   // 只做浮点比较 + 一次无动画 CATransaction
+        GKUnclipAncestors(heldPlane);     // 2Hz 低频兜底，防系统重置裁剪
         // 注意：定时器里不做 convertRect / frame 同步，交给 layoutSubviews
     });
     dispatch_resume(t);
@@ -309,8 +329,10 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
         [pl insertSublayer:self.playerLayer atIndex:0];   // 键区面板最底层
         [CATransaction commit];
     }
-    plane.clipsToBounds = NO;                            // 允许视频层溢出到预测栏/底部
-    self.playerLayer.frame = GKVideoRectCached(plane);   // (0,-45,430,391) 覆盖整个键盘
+    GKUnclipAncestors(plane);                            // 允许视频层溢出到预测栏/底部
+    CGRect r = GKVideoRectCached(plane);
+    // 层级未就绪时先设键区大小，后续 syncPlaneFrame: 拿到 host 后会改成 (0,-45,430,391)
+    self.playerLayer.frame = CGRectIsEmpty(r) ? plane.bounds : r;
     self.playerLayer.zPosition = -1000;
     plane.backgroundColor = [UIColor clearColor];
     self.attachedPlane = plane;
@@ -322,7 +344,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     if (!plane || !self.playerLayer) return;
     if (self.playerLayer.superlayer != plane.layer) { [self attachToPlane:plane]; return; }
     CGRect r = GKVideoRectCached(plane);
-    if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
+    if (!CGRectIsEmpty(r) && !CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
 }
 
 - (void)setupOnPlane:(UIKBKeyplaneView *)plane {
@@ -331,7 +353,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     // 1) 已挂在当前面板：只校正 frame / 恢复播放，零开销
     if (self.playerLayer && self.playerLayer.superlayer == plane.layer) {
         CGRect r = GKVideoRectCached(plane);
-        if (!CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
+        if (!CGRectIsEmpty(r) && !CGRectEqualToRect(self.playerLayer.frame, r)) self.playerLayer.frame = r;
         if (self.player && self.player.rate == 0) [self.player play];
         return;
     }
@@ -467,7 +489,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (v0.0.13 perf: no implicit animations, weak layer cache, 2Hz timer)", kVideoLog);
+    NSLog(@"%@ loaded (v0.0.14: fixed video frame cache + unclip ancestors; v0.0.13 perf kept)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
