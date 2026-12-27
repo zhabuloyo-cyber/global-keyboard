@@ -141,10 +141,6 @@ static inline void GKRefreshCloakCache(UIKBKeyplaneView *plane) {
     }
     gkCloakLayers = t;
 }
-static inline void GKCloakPlane(UIKBKeyplaneView *plane) {
-    if (!gkCloakLayers) GKRefreshCloakCache(plane);
-    GKApplyCloak();
-}
 // 单键回调：只压自己，O(1)，不触发全表遍历
 static inline void GKCloakKey(UIView *key) {
     NSArray *ls = key.layer.sublayers;
