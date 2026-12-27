@@ -102,6 +102,9 @@ static inline UIView *GKHostForPlane(UIKBKeyplaneView *plane) {
 static __unsafe_unretained UIKBKeyplaneView *gkRectPlane = nil;
 static CGSize gkRectPlaneSize = {0, 0};
 static CGRect gkRectValue = {{0, 0}, {0, 0}};
+// v0.0.15：视频源黑边检测结果（后台抽帧算一次，供 GKVideoRectCached 使用）
+static CGFloat gkContentFrac = 1.0;   // 有效画面高 / 视频源高
+static CGFloat gkSrcW = 0, gkSrcH = 0;
 static inline void GKInvalidateRectCache(void) {
     gkRectPlane = nil;
     gkRectPlaneSize = CGSizeZero;
@@ -116,10 +119,68 @@ static inline CGRect GKVideoRectCached(UIKBKeyplaneView *plane) {
     if (!host || host == plane) return CGRectZero;
     CGRect r = [plane convertRect:host.bounds fromView:host];
     if (r.size.width <= 100 || r.size.height <= sz.height + 1) return CGRectZero;
+    // v0.0.15：按视频源自带黑边的比例水平放大视频层。
+    // 实机抽帧：用户视频 1080x2114 中有效画面只有 y=[656,1456]（37.8%），
+    // 上下各 31% 是纯黑；ResizeAspectFill 把黑边一起放大 -> 键盘顶部/底部出现黑带
+    // （用户反馈「顶部与底部还是没覆盖到」）。
+    // k = (容器高 × 源宽) / (容器宽 × 有效画面高)，水平居中后让裁剪窗口
+    // 正好落在有效画面上，黑边被裁到容器之外，画面铺满预测栏+键区+底部。
+    if (gkContentFrac < 0.995 && gkSrcW > 0 && gkSrcH > 0) {
+        CGFloat contentH = gkContentFrac * gkSrcH;
+        CGFloat k = (r.size.height * gkSrcW) / (r.size.width * contentH);
+        if (k > 1.0 && k < 3.0) {
+            CGFloat nw = r.size.width * k;
+            r.origin.x -= (nw - r.size.width) / 2;
+            r.size.width = nw;
+        }
+    }
     gkRectPlane = plane;
     gkRectPlaneSize = sz;
     gkRectValue = r;
     return r;
+}
+
+// ===== v0.0.15 视频源自带黑边检测（仅首次创建播放器时在后台跑一次）=====
+static void GKDetectVideoContent(NSString *path) {
+    gkContentFrac = 1.0; gkSrcW = 0; gkSrcH = 0;
+    @autoreleasepool {
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
+        AVAssetImageGenerator *gen = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+        gen.appliesPreferredTrackTransform = YES;
+        CGImageRef cg = [gen copyCGImageAtTime:CMTimeMake(1, 2) actualTime:NULL error:NULL];
+        if (!cg) return;
+        CGFloat sw = CGImageGetWidth(cg), sh = CGImageGetHeight(cg);
+        if (sw >= 16 && sh >= 16) {
+            const size_t N = 128;
+            UInt8 *buf = (UInt8 *)calloc(N * 4, 1);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            // 1 x N 竖条：把整帧压成 128 行，每行取该行平均色，逐行找连续纯黑带
+            CGContextRef ctx = CGBitmapContextCreate(buf, 1, N, 8, 4, cs,
+                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);  // RGBA
+            if (ctx) {
+                CGContextDrawImage(ctx, CGRectMake(0, 0, 1, N), cg);
+                int top = 0, bot = 0;
+                for (int i = 0; i < (int)N; i++) {
+                    UInt8 rr = buf[i*4], gg = buf[i*4+1], bb = buf[i*4+2];
+                    if (MAX(MAX(rr, gg), bb) < 26) top = i + 1; else break;
+                }
+                for (int i = (int)N - 1; i >= 0; i--) {
+                    UInt8 rr = buf[i*4], gg = buf[i*4+1], bb = buf[i*4+2];
+                    if (MAX(MAX(rr, gg), bb) < 26) bot++; else break;
+                }
+                CGFloat frac = 1.0 - (top + bot) / (CGFloat)N;
+                if (frac > 0.05 && frac < 0.995) {
+                    gkContentFrac = frac; gkSrcW = sw; gkSrcH = sh;
+                    NSLog(@"%@ content frac=%.3f src=%.0fx%.0f (top=%d bot=%d rows)",
+                          kVideoLog, frac, sw, sh, top, bot);
+                }
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(cs);
+            free(buf);
+        }
+        CGImageRelease(cg);
+    }
 }
 // 让视频层能溢出 plane.bounds 显示到预测栏/底部：关掉 plane->host 链上的裁剪。
 // 实机探测（_cover13_A_base.png）：扩大 frame 的测试层在键区 97.4%、底部 99.5%
@@ -409,6 +470,8 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
     __weak typeof(self) weakSelf = self;
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        // v0.0.15：抽一帧检测视频自带黑边（后台一次性，约几十 ms）
+        GKDetectVideoContent(path);
         // AVPlayerItem 初始化会同步探测文件并建立解码管线，放后台做
         AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:path]];
         AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
@@ -424,6 +487,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
             self.player = player;
             self.playerLayer = layer;
             self.loading = NO;
+            GKInvalidateRectCache();   // v0.0.15：让黑边检测算出的放大系数生效
             [[NSNotificationCenter defaultCenter] addObserver:self
                                                      selector:@selector(videoDidEnd:)
                                                          name:AVPlayerItemDidPlayToEndTimeNotification
@@ -522,7 +586,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
 %end
 
 %ctor {
-    NSLog(@"%@ loaded (v0.0.14: fixed video frame cache + unclip ancestors; v0.0.13 perf kept)", kVideoLog);
+    NSLog(@"%@ loaded (v0.0.15: auto-detect letterbox in video source and zoom layer to fill whole keyboard; v0.0.13/14 fixes kept)", kVideoLog);
     // 系统全局注入（Bundles: com.apple.UIKit）下，每个 UIKit 进程都会加载本 dylib。
     // 后台线程预热：解码视频并写入沙盒 tmp，避开键盘弹出动画时的主线程同步解码。
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
