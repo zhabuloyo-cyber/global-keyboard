@@ -78,6 +78,9 @@ static inline Class GKPlaneCls(void) {
 static inline Class GKHostCls(void) {
     static Class c = nil; if (!c) c = NSClassFromString(@"UIInputSetHostView"); return c;
 }
+static inline Class GKAssistantCls(void) {
+    static Class c = nil; if (!c) c = NSClassFromString(@"TUISystemInputAssistantView"); return c;
+}
 // 键盘完整容器：UIInputSetHostView (430x391) = 预测栏(45) + 键区(243) + 底部(103)。
 // 实机逐层验证：测试色层插到它的 layer atIndex:0 后三区均被覆盖。
 // 现在只用它做坐标换算（见 GKVideoRectForPlane），视频层不挂在它的 layer 上。
@@ -128,6 +131,34 @@ static inline void GKUnclipAncestors(UIKBKeyplaneView *plane) {
         if (v.layer.masksToBounds) v.layer.masksToBounds = NO;
         if ([v isKindOfClass:GKHostCls()]) break;
         v = v.superview;
+    }
+}
+// 预测栏覆盖：host.layer 的 sublayers 顺序（对应 host.subviews）实机为
+//   i0 键区容器UIView(0,45,430,243) / i1 UIKBInputBackdropView(0,0,430,45 预测栏背景)
+//   / i2 UIKeyboardDockView(op=0) / i3 _UIKBCompatInputView(plane 所在子树) / i4 预测栏按钮
+// i1 画在 i3 之后，把 plane 子树溢出到预测栏的视频盖住（测试色层预测栏 0% 的根因）。
+// 解法：把 plane 所在的 host 直接子视图提到 i1 之上，把预测栏按钮层提到更上方。
+// 只改 zPosition，不动 sublayer 顺序、不动视频层挂载点（避免 0.0.11 丢帧问题）。
+static inline void GKFixPredictionBarZ(UIKBKeyplaneView *plane) {
+    UIView *host = GKHostForPlane(plane);
+    if (!host || host == plane) return;
+    UIView *v = plane, *child = nil;
+    for (int i = 0; i < 12 && v && v != host; i++) { child = v; v = v.superview; }
+    if (child && child.superview == host && child.layer.zPosition < 1000) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        child.layer.zPosition = 1000;
+        [CATransaction commit];
+    }
+    Class assistant = GKAssistantCls();
+    if (!assistant) return;
+    for (UIView *s in host.subviews) {
+        if ([s isKindOfClass:assistant] && s.layer.zPosition < 2000) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            s.layer.zPosition = 2000;
+            [CATransaction commit];
+        }
     }
 }
 
@@ -206,6 +237,7 @@ static inline void GKStartCloakTimer(UIKBKeyplaneView *plane) {
         GKRefreshCloakCache(heldPlane);   // 结构可能被系统重建
         GKApplyCloak();                   // 只做浮点比较 + 一次无动画 CATransaction
         GKUnclipAncestors(heldPlane);     // 2Hz 低频兜底，防系统重置裁剪
+        GKFixPredictionBarZ(heldPlane);   // 2Hz 低频兜底，防系统重置 zPosition
         // 注意：定时器里不做 convertRect / frame 同步，交给 layoutSubviews
     });
     dispatch_resume(t);
@@ -330,6 +362,7 @@ static void gkDarwinCallback(CFNotificationCenterRef center, void *observer,
         [CATransaction commit];
     }
     GKUnclipAncestors(plane);                            // 允许视频层溢出到预测栏/底部
+    GKFixPredictionBarZ(plane);                           // 让溢出的视频画在预测栏背景之上
     CGRect r = GKVideoRectCached(plane);
     // 层级未就绪时先设键区大小，后续 syncPlaneFrame: 拿到 host 后会改成 (0,-45,430,391)
     self.playerLayer.frame = CGRectIsEmpty(r) ? plane.bounds : r;
