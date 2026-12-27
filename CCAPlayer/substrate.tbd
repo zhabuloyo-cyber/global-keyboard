@@ -1,0 +1,10 @@
+--- !tapi-tbd-v3
+archs:           [ arm64e ]
+platform:        ios
+install-name:    /var/jb/usr/lib/libsubstrate.dylib
+current-version: 0
+compatibility-version: 0
+objc-constraint: none
+exports:
+  - archs:           [ arm64e ]
+    symbols:         [ _MSHookMessageEx, _MSHookFunction, _MSFindSymbol, _MSGetImageName ]

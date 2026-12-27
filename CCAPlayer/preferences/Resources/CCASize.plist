@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>选择模块大小（注销生效）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<string>2x2</string>
+			<key>defaults</key>
+			<string>com.local.ccaplayer.reextract</string>
+			<key>detail</key>
+			<string>CCASimpleListController</string>
+			<key>icon</key>
+			<string>icons/size.png</string>
+			<key>icon2x</key>
+			<string>icons/size.png</string>
+			<key>icon3x</key>
+			<string>icons/size.png</string>
+			<key>key</key>
+			<string>Size</string>
+			<key>label</key>
+			<string>播放器尺寸</string>
+			<key>titles</key>
+			<array>
+				<string>2×2 小方块</string>
+				<string>3×2 横条</string>
+				<string>2×3 竖条</string>
+				<string>4×1 细条</string>
+				<string>4×2 宽模块</string>
+				<string>4×4 大模块</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>2x2</string>
+				<string>3x2</string>
+				<string>2x3</string>
+				<string>4x1</string>
+				<string>4x2</string>
+				<string>4x4</string>
+			</array>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>播放器尺寸</string>
+</dict>
+</plist>
