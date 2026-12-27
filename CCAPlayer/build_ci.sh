@@ -54,9 +54,10 @@ B=stage/var/jb/Library/PreferenceBundles/CCAPlayerReextractPrefs.bundle
 install -m 0755 build/CCAPlayerReextractPrefs "$B/CCAPlayerReextractPrefs"
 cp preferences/Resources/*.plist preferences/Resources/*.png "$B/"
 cp preferences/Resources/icons/*.png "$B/icons/"
-cp "$B/icon.png" "$B/Icon.png"
-cp "$B/icon@2x.png" "$B/Icon@2x.png"
-cp "$B/icon@3x.png" "$B/Icon@3x.png"
+# macOS 的文件系统默认大小写不敏感，icon.png 与 Icon.png 是同一文件；忽略该告警
+cp "$B/icon.png" "$B/Icon.png" 2>/dev/null || true
+cp "$B/icon@2x.png" "$B/Icon@2x.png" 2>/dev/null || true
+cp "$B/icon@3x.png" "$B/Icon@3x.png" 2>/dev/null || true
 install -m 0644 preferences/Resources/PreferenceLoader.plist \
   stage/var/jb/Library/PreferenceLoader/Preferences/CCAPlayerReextract.plist
 
@@ -76,7 +77,7 @@ chmod 0755 /var/jb/Library/MobileSubstrate/DynamicLibraries/CCAPlayerReextract.d
 exit 0
 EOF
 chmod 0755 stage/DEBIAN/postinst
-dpkg-deb --root-owner-group -Zxz -b stage ../packages/CCAPlayer-3.92-rootless-arm64e.deb
+dpkg-deb --root-owner-group -Zgzip -b stage ../packages/CCAPlayer-3.92-rootless-arm64e.deb
 echo '=== control ==='; dpkg-deb -I ../packages/*.deb | head -20
 echo '=== binaries ==='; file build/CCAPlayerReextract.dylib build/CCAPlayerReextractPrefs
 echo '=== deb ==='; ls -la ../packages/
