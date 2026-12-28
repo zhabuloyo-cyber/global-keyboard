@@ -119,8 +119,6 @@ static void FBRefreshVisible(void);   // 前置声明，供 FBFolderOpened 使�
 @property (nonatomic) BOOL soundEnabled;
 @property (nonatomic, strong) NSString *soundPath;
 @property (nonatomic, strong) UIImage *clipboardImage;
-@property (nonatomic, strong) UIImage *cachedImage;      // 0.2.5 图片解码缓存，避免每次布局重复读盘
-@property (nonatomic, strong) NSString *cachedImagePath;
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) NSString *videoToken;
 @property (nonatomic, strong) NSString *loadedVideoToken;
@@ -282,13 +280,19 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
           self.enabled, self.dim, self.mode, self.imagePath, b64img ? @"yes" : @"no", self.videoPath);
 }
 
+// 图片解码缓存用静态变量而不是 FBState 的 ivar：保持 ObjC 类/元数据布局与
+// 设备上已验证可加载的版本完全一致，避免 roothide/AutoPatches 在 dlopen 阶段
+// 按旧布局 patch 类元数据导致 readClass EXC_BAD_ACCESS（无限注销/安全模式）。
+static UIImage *sFBCachedImage = nil;
+static NSString *sFBCachedImagePath = nil;
+
 - (UIImage *)currentImage {
     if (self.clipboardImage) return self.clipboardImage;
     if (!self.imagePath.length) return nil;
-    if (self.cachedImage && [self.cachedImagePath isEqualToString:self.imagePath]) return self.cachedImage;
+    if (sFBCachedImage && [sFBCachedImagePath isEqualToString:self.imagePath]) return sFBCachedImage;
     UIImage *img = [UIImage imageWithContentsOfFile:self.imagePath];
-    self.cachedImage = img;
-    self.cachedImagePath = [self.imagePath copy];
+    sFBCachedImage = img;
+    sFBCachedImagePath = [self.imagePath copy];
     return img;
 }
 
