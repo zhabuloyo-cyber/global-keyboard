@@ -31,6 +31,62 @@ static NSInteger const kFBBGTag  = 0x46424731; // 'FBG1' 自定义背景容器
 static NSInteger const kFBIVTag  = 0x46424732; // 'FBG2' 图片层
 static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 
+// ===== 0.2.5 防无限注销（respring 循环）=====
+// 设备实测：素材目录里存在 289MB 的 MP4，旧的 applyToView: 会在 SpringBoard 主线程
+// 同步创建 AVPlayerItem + AVPlayerLooper，主线程被解码 IO 卡死 >60s 后被 WATCHDOG 杀掉；
+// 重启后配置仍然指向同一个大视频，于是再次卡死 —— 形成"无限注销"。
+// 修复：视频大小硬上限 + 仅文件夹展开时创建播放器 + 启动熔断（安全模式）+ 主线程零同步 IPC。
+static unsigned long long const kFBMaxVideoBytes   = 60ULL * 1024 * 1024; // 60MB
+static NSUInteger          const kFBMaxPasteboard   = 256 * 1024;         // 配置 JSON 上限
+static BOOL sFBSafeMode = NO;      // 连续注销检测命中后进入：禁用视频、跳过剪贴板
+static BOOL sFBRefreshPending = NO;
+static BOOL sFBReady = NO;         // SpringBoard 启动稳定后才允许插件做配置 IO
+
+static NSString * FBCachesDir(void) {
+    NSArray *p = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    return p.firstObject ?: NSTemporaryDirectory();
+}
+
+// 启动熔断：记录最近 90s 内的启动时间戳，>=3 次说明正在注销循环；
+// 正常运行 35s 后清空计数，避免用户手动 respring 被误判。
+static NSString * FBBootGuardPath(void) {
+    return [FBCachesDir() stringByAppendingPathComponent:@"fb_folderbg_boot.txt"];
+}
+static void FBBootGuardCheck(void) {
+    @try {
+        NSString *p = FBBootGuardPath();
+        NSData *d = [NSData dataWithContentsOfFile:p];
+        NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
+        NSMutableArray *keep = [NSMutableArray array];
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        for (NSString *line in [s componentsSeparatedByString:@"\n"]) {
+            NSTimeInterval t = [line doubleValue];
+            if (t > 0 && now - t < 90.0) [keep addObject:@(t)];
+        }
+        [keep addObject:@(now)];
+        sFBSafeMode = (keep.count >= 3);
+        [[[keep valueForKey:@"description"] componentsJoinedByString:@"\n"]
+            writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (sFBSafeMode) FBLog(@"BOOT GUARD: respring loop detected -> SAFE MODE (video disabled)");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(35.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!sFBSafeMode) [@"" writeToFile:FBBootGuardPath() atomically:YES
+                                      encoding:NSUTF8StringEncoding error:nil];
+        });
+    } @catch (NSException *e) { FBLog(@"boot guard failed: %@", e); }
+}
+
+// 超过上限的视频一律拒绝，绝不交给 AVFoundation（这是无限注销的根因）
+static BOOL FBAcceptVideoPath(NSString *vp) {
+    if (!vp.length) return NO;
+    @try {
+        NSDictionary *at = [[NSFileManager defaultManager] attributesOfItemAtPath:vp error:nil];
+        unsigned long long sz = [at[NSFileSize] unsignedLongLongValue];
+        if (sz > kFBMaxVideoBytes) { FBLog(@"video rejected (%.1f MB > 60 MB): %@", sz/1048576.0, vp); return NO; }
+        return sz > 0;
+    } @catch (NSException *e) { return NO; }
+}
+
 @interface SBFloatyFolderView : UIView
 - (void)setBackgroundAlpha:(CGFloat)alpha;
 @end
@@ -50,6 +106,7 @@ static NSInteger const kFBDimTag = 0x46424733; // 'FBG3' 暗化遮罩
 
 // 文件夹展开状态（音效/视频播放只在展开时生效，收起立即静音）
 static BOOL sFBFolderOpen = NO;
+static void FBRefreshVisible(void);   // 前置声明，供 FBFolderOpened 使用
 
 #pragma mark - 配置状态
 
@@ -62,6 +119,8 @@ static BOOL sFBFolderOpen = NO;
 @property (nonatomic) BOOL soundEnabled;
 @property (nonatomic, strong) NSString *soundPath;
 @property (nonatomic, strong) UIImage *clipboardImage;
+@property (nonatomic, strong) UIImage *cachedImage;      // 0.2.5 图片解码缓存，避免每次布局重复读盘
+@property (nonatomic, strong) NSString *cachedImagePath;
 @property (nonatomic, strong) NSString *loadedVideoPath;
 @property (nonatomic, strong) NSString *videoToken;
 @property (nonatomic, strong) NSString *loadedVideoToken;
@@ -127,22 +186,25 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
 - (void)reload {
     NSDictionary *cfg = nil;
 
-    // 1) 剪贴板通道（供设置面板使用；普通文字内容不会命中前缀）
-    NSString *raw = [UIPasteboard generalPasteboard].string;
-    if ([raw hasPrefix:kFBPrefix]) {
-        NSData *d = [[raw substringFromIndex:kFBPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
-        if (d) {
-            NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-            if ([c isKindOfClass:[NSDictionary class]]) {
-                cfg = c;
-                [d writeToFile:FBCachePath() atomically:YES];
+    // 1) 剪贴板通道：只在非安全模式且长度合理时读取。
+    //    巨型 base64 曾在 SpringBoard 启动时把内存打爆（Jetsam -> 无限注销）。
+    if (!sFBSafeMode) {
+        NSString *raw = [UIPasteboard generalPasteboard].string;
+        if (raw.length <= kFBMaxPasteboard && [raw hasPrefix:kFBPrefix]) {
+            NSData *d = [[raw substringFromIndex:kFBPrefix.length] dataUsingEncoding:NSUTF8StringEncoding];
+            if (d) {
+                NSDictionary *c = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                if ([c isKindOfClass:[NSDictionary class]]) {
+                    cfg = c;
+                    [d writeToFile:FBCachePath() atomically:YES];
+                }
             }
         }
     }
-    // 2) 本地缓存（防止用户复制别的文字后配置丢失）
+    // 2) 本地缓存（防止用户复制别的文字后配置丢失）；同样限长，避免残留的大 JSON 反复被解析
     if (!cfg) {
         NSData *cached = [NSData dataWithContentsOfFile:FBCachePath()];
-        if (cached) {
+        if (cached && cached.length <= kFBMaxPasteboard) {
             NSDictionary *c = [NSJSONSerialization JSONObjectWithData:cached options:0 error:nil];
             if ([c isKindOfClass:[NSDictionary class]]) cfg = c;
         }
@@ -208,8 +270,8 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     // 设置面板直传素材数据，VideoToken 用于强制重建播放器。
     self.videoToken = cfg[@"VideoToken"] ?: self.videoPath ?: @"";
 
-    // 视频背景被清除时彻底释放播放器，杜绝后台残留声音与旧画面。
-    if (![self hasVideoBackground]) {
+    // 视频背景被清除（或被大小上限拒绝）时彻底释放播放器，杜绝后台残留声音与旧画面。
+    if (sFBSafeMode || ![self hasVideoBackground]) {
         [self stopVideo];
         FBCleanupCachedVideos(nil);
     } else {
@@ -222,19 +284,24 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
 
 - (UIImage *)currentImage {
     if (self.clipboardImage) return self.clipboardImage;
-    if (self.imagePath.length) return [UIImage imageWithContentsOfFile:self.imagePath];
-    return nil;
+    if (!self.imagePath.length) return nil;
+    if (self.cachedImage && [self.cachedImagePath isEqualToString:self.imagePath]) return self.cachedImage;
+    UIImage *img = [UIImage imageWithContentsOfFile:self.imagePath];
+    self.cachedImage = img;
+    self.cachedImagePath = [self.imagePath copy];
+    return img;
 }
 
 - (BOOL)hasVideoBackground {
+    if (sFBSafeMode) return NO;
     if ([self.mode isEqualToString:@"image"]) return NO;
-    if (!self.videoPath.length) return NO;
-    return [[NSFileManager defaultManager] fileExistsAtPath:self.videoPath];
+    return FBAcceptVideoPath(self.videoPath);
 }
 
 - (void)stopVideo {
     [self.player pause];
     self.player.muted = YES;
+    [self.player removeAllItems];          // 0.2.5 彻底断开 AVPlayerLooper 持有的 templateItem
     [self.playerLayer removeFromSuperlayer];
     self.player = nil;
     self.looper = nil;
@@ -258,7 +325,9 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     iv.frame = host.bounds;
 
     NSString *vp = self.videoPath;
-    BOOL videoOK = (vp.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:vp]);
+    // 仅在文件夹真正展开且视频通过大小检查时创建播放器。
+    // 启动/锁屏/图标页阶段绝不加载 AVFoundation，避免主线程 IO 卡死触发 WATCHDOG 注销循环。
+    BOOL videoOK = sFBFolderOpen && FBAcceptVideoPath(vp);
     BOOL wantVideo;
     if ([self.mode isEqualToString:@"video"]) wantVideo = YES;
     else if ([self.mode isEqualToString:@"image"]) wantVideo = NO;
@@ -347,9 +416,10 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
     NSString *p = st.soundPath;
     if (!p.length || ![[NSFileManager defaultManager] fileExistsAtPath:p]) return;
     @try {
-        // 保证 SpringBoard 里能出声（不依赖当前 audio session / 静音键状态）
+        // Ambient + MixWithOthers：不抢占、不打断其他 App 的音频会话
         AVAudioSession *sess = [AVAudioSession sharedInstance];
-        [sess setCategory:AVAudioSessionCategoryPlayback error:nil];
+        [sess setCategory:AVAudioSessionCategoryAmbient
+              withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
         [sess setActive:YES error:nil];
         if (!self.audioPlayer || ![p isEqualToString:self.loadedPath]) {
             self.audioPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] error:nil];
@@ -377,31 +447,47 @@ static void FBCleanupCachedVideos(NSString *keepPath) {
 
 // 多个系统入口都会报告文件夹展开/收起，用状态去重避免重复播放
 static void FBFolderOpened(BOOL open) {
+    if (!sFBReady) return;
     if (open == sFBFolderOpen) return;
     sFBFolderOpen = open;
-    FBState *st = [FBState shared];
-    if (open) {
-        st.player.muted = !st.soundEnabled;
-        if ([st hasVideoBackground]) [st.player play];  // 只在确有视频背景时播放
-        FBLog(@"folder opened (sound=%d, video=%d)", st.soundEnabled, [st hasVideoBackground]);
-    } else {
-        [st.player pause];                              // 关闭文件夹立即静音
-        st.player.muted = YES;
-        FBLog(@"folder closed, muted");
-    }
+    @try {
+        FBState *st = [FBState shared];
+        if (open) {
+            FBLog(@"folder opened (sound=%d, video=%d, safe=%d)",
+                  st.soundEnabled, [st hasVideoBackground], sFBSafeMode);
+            FBRefreshVisible();   // 触发布局后才创建播放器（此时才允许 AVFoundation 加载）
+        } else {
+            [st stopVideo];       // 收起即彻底释放播放器，避免后台持续解码占内存
+            FBRefreshVisible();   // 回到图片/默认背景
+            FBLog(@"folder closed, player released");
+        }
+    } @catch (NSException *e) { FBLog(@"folder state change failed: %@", e); }
 }
 
 #pragma mark - 刷新已存在的视图
 
-static void FBWalk(UIView *v) {
+// 0.2.5：限制遍历深度与节点数。SpringBoard 的窗口树很大，旧版无上限递归
+// 在配置变更通知风暴时会长时间占用主线程，同样会被 watchdog 判定为卡死。
+static void FBWalk(UIView *v, int depth) {
+    if (!v || depth > 20) return;
     static Class clipCls = Nil;
     if (!clipCls) clipCls = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
     if (clipCls && [v isKindOfClass:clipCls]) [v setNeedsLayout];
-    for (UIView *s in v.subviews) FBWalk(s);
+    NSArray *subs = [v subviews];
+    NSUInteger n = MIN(subs.count, (NSUInteger)200);
+    for (NSUInteger i = 0; i < n; i++) FBWalk(subs[i], depth + 1);
 }
 
 static void FBRefreshVisible(void) {
-    for (UIWindow *w in [UIApplication sharedApplication].windows) FBWalk(w);
+    if (sFBRefreshPending) return;              // 去抖：150ms 内多次通知只刷新一次
+    sFBRefreshPending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        sFBRefreshPending = NO;
+        @try {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) FBWalk(w, 0);
+        } @catch (NSException *e) { FBLog(@"refresh failed: %@", e); }
+    });
 }
 
 #pragma mark - 圆角跟随（系统文件夹背景是 continuous corner）
@@ -456,8 +542,11 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 
 // 系统毛玻璃 alpha 归零，让自定义背景露出来
 - (void)setBackgroundAlpha:(CGFloat)alpha {
-    if ([FBState shared].enabled) %orig(0.0);
-    else %orig(alpha);
+    if (!sFBReady) { %orig(alpha); return; }
+    @try {
+        if ([FBState shared].enabled) %orig(0.0);
+        else %orig(alpha);
+    } @catch (NSException *e) { FBLog(@"setBackgroundAlpha failed: %@", e); %orig(alpha); }
 }
 
 %end
@@ -486,56 +575,75 @@ static void FBApplyCorner(UIView *custom, UIView *clip, UIView *bg) {
 
 - (void)layoutSubviews {
     %orig;
+    if (!sFBReady) return;                  // 启动关键期不做任何插件工作
+    @try {
+        FBState *st = [FBState shared];
+        UIView *bg = [self backgroundView];
+        UIView *custom = [self viewWithTag:kFBBGTag];
 
-    FBState *st = [FBState shared];
-    UIView *bg = [self backgroundView];
-    UIView *custom = [self viewWithTag:kFBBGTag];
+        if (!st.enabled) {
+            custom.hidden = YES;
+            bg.alpha = 1.0;
+            return;
+        }
 
-    if (!st.enabled) {
-        custom.hidden = YES;
-        bg.alpha = 1.0;
-        return;
-    }
+        if (!custom) {
+            custom = [[UIView alloc] initWithFrame:self.bounds];
+            custom.tag = kFBBGTag;
+            custom.userInteractionEnabled = NO;
+            custom.clipsToBounds = YES;
+            custom.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            if (bg && bg.superview == self) [self insertSubview:custom aboveSubview:bg];
+            else [self addSubview:custom];
+            FBLog(@"custom background attached");
+        }
 
-    if (!custom) {
-        custom = [[UIView alloc] initWithFrame:self.bounds];
-        custom.tag = kFBBGTag;
-        custom.userInteractionEnabled = NO;
-        custom.clipsToBounds = YES;
-        custom.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        if (bg && bg.superview == self) [self insertSubview:custom aboveSubview:bg];
-        else [self addSubview:custom];
-        FBLog(@"custom background attached");
-    }
+        custom.hidden = NO;
+        custom.frame = self.bounds;
+        bg.alpha = 0.0;
 
-    custom.hidden = NO;
-    custom.frame = self.bounds;
-    bg.alpha = 0.0;
+        // 每次布局都重新取系统圆角：文件夹展开/收起动画时圆角会变化
+        FBApplyCorner(custom, self, bg);
 
-    // 每次布局都重新取系统圆角：文件夹展开/收起动画时圆角会变化
-    FBApplyCorner(custom, self, bg);
-
-    [st applyToView:custom];
+        [st applyToView:custom];
+    } @catch (NSException *e) { FBLog(@"layoutSubviews failed: %@", e); }
 }
 
 // 系统设置圆角时立刻同步给自定义背景，不必等下一次 layoutSubviews
 - (void)setCornerRadius:(CGFloat)radius {
     %orig(radius);
-    UIView *custom = [self viewWithTag:kFBBGTag];
-    if (custom) FBApplyCorner(custom, self, [self backgroundView]);
+    if (!sFBReady) return;
+    @try {
+        UIView *custom = [self viewWithTag:kFBBGTag];
+        if (custom) FBApplyCorner(custom, self, [self backgroundView]);
+    } @catch (NSException *e) { FBLog(@"setCornerRadius failed: %@", e); }
 }
 
 %end
 
 %ctor {
-    FBLog(@"loaded");
-    [FBState shared];
+    FBLog(@"loaded 0.2.5 (respring guard enabled)");
     int token = 0;
     notify_register_dispatch([kFBNotifyName UTF8String], &token, dispatch_get_main_queue(), ^(int state) {
-        FBLog(@"config changed");
-        FBState *st = [FBState shared];
-        [st reload];
-        st.player.muted = !st.soundEnabled;  // 声音开关即时生效
-        FBRefreshVisible();
+        if (!sFBReady) return;               // 启动未完成时不响应配置通知
+        @try {
+            FBLog(@"config changed");
+            FBState *st = [FBState shared];
+            [st reload];
+            st.player.muted = !st.soundEnabled;
+            FBRefreshVisible();
+        } @catch (NSException *e) { FBLog(@"config changed failed: %@", e); }
+    });
+
+    // 延迟初始化：避开 SpringBoard 启动关键期，绝不在 launchd watchdog 计时窗口内读剪贴板/建播放器
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            FBBootGuardCheck();
+            [FBState shared];
+            sFBReady = YES;
+            FBLog(@"ready (safeMode=%d)", sFBSafeMode);
+            FBRefreshVisible();
+        } @catch (NSException *e) { FBLog(@"init failed: %@", e); sFBReady = YES; }
     });
 }
